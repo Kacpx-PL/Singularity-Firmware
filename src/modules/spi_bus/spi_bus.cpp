@@ -16,11 +16,12 @@ static void cs_hold_high(int pin) {
 
 void spi_bus_early_init() {
 #if SG_CAP_PROBE_ENABLED
-    // G5 is a chip-select INPUT on both caps (NFC_CS / LoRa NSS): safe to drive.
-    cs_hold_high(SG_PIN_NFC_CS);
-    // G6 is the CC1101's CS but the SX1262's BUSY OUTPUT. Driving it could short against the
-    // LoRa chip, so it only gets a weak pull-up (keeps a CC1101 CS high without fighting BUSY).
-    pinMode(SG_PIN_CC_CS, INPUT_PULLUP);
+    // G5 is a chip INPUT on both caps (CC1101 CS / LoRa NSS): safe to drive.
+    cs_hold_high(SG_PIN_CC_CS);
+    // G6 is the NFC chip's CS on the CC1101 cap but the SX1262's BUSY OUTPUT on the LoRa cap.
+    // Driving it could short against the LoRa chip, so it only gets a weak pull-up (keeps an NFC
+    // CS high without fighting BUSY).
+    pinMode(SG_PIN_NFC_CS, INPUT_PULLUP);
 #endif
 }
 
@@ -79,7 +80,7 @@ static void sx_set_standby() {
 }
 
 // ---------------------------------------------------------------------------
-// CC1101 (+ NFC cap): CC_CS = G6
+// CC1101 (+ NFC cap): CC1101 CS = G5
 // ---------------------------------------------------------------------------
 static const uint8_t CC_SRES        = 0x30;          // reset
 static const uint8_t CC_SPWD        = 0x39;          // power down once CS goes high
@@ -143,9 +144,9 @@ void spi_bus_detect_cap() {
         sx_set_standby();
     }
     // 2) CC1101, but only if G6 is not being held low by something (e.g. an SX126x BUSY pin we
-    //    did not recognise). With nothing attached the pull-up keeps it high.
-    else if (digitalRead(SG_PIN_CC_CS)) {
-        cs_hold_high(SG_PIN_CC_CS);
+    //    did not recognise). With the NFC chip or nothing attached the pull-up keeps it high.
+    //    The probe itself only uses G5, G6 is not touched.
+    else if (digitalRead(SG_PIN_NFC_CS)) {
         if (cc1101_probe()) {
             type = SPI_CAP_CC1101;
             cc_strobe(CC_SRES);   // known state
@@ -164,10 +165,11 @@ void spi_bus_detect_cap() {
             pinMode(SG_PIN_LORA_BUSY, INPUT);   // BUSY is driven by the chip, drop our pull-up
             break;
         case SPI_CAP_CC1101:
-            break;                              // G5 and G6 stay high outputs (idle chip selects)
+            cs_hold_high(SG_PIN_NFC_CS);        // the NFC chip's CS: idle high from now on
+            break;                              // (G5 stays a high output as well)
         default:
-            pinMode(SG_PIN_NFC_CS, INPUT);      // nothing attached: release everything
-            pinMode(SG_PIN_CC_CS, INPUT);
+            pinMode(SG_PIN_CC_CS, INPUT);       // nothing attached: release everything
+            pinMode(SG_PIN_NFC_CS, INPUT);
             break;
     }
 

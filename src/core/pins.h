@@ -34,8 +34,9 @@
 // CC1101 + NFC cap (Cardputer-Adv expansion header). It shares SCK/MISO/MOSI with the SD card
 // (40/39/14) and only has its own chip selects. Aliases of the EXT pins above, which are already
 // reserved, so Lua apps can't touch them. See modules/spi_bus/spi_bus.h.
-#define SG_PIN_CC_CS       SG_PIN_EXT_BUSY   // 6
-#define SG_PIN_NFC_CS      SG_PIN_EXT_CS     // 5
+// Per M5Stack's docs and examples: CC1101 CS = G5, ST25R3916 (NFC) CS = G6, NFC IRQ = G4.
+#define SG_PIN_CC_CS       SG_PIN_EXT_CS     // 5
+#define SG_PIN_NFC_CS      SG_PIN_EXT_BUSY   // 6
 #define SG_PIN_NFC_IRQ     SG_PIN_EXT_INT    // 4
 #define SG_PIN_CAP_RST     SG_PIN_EXT_RESET  // 3
 #define SG_PIN_CC_GDO0     SG_PIN_EXT_RX     // 15
