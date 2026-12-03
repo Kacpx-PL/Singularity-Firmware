@@ -71,5 +71,5 @@ bool nfc_service_write_block(uint16_t block, const uint8_t* data, uint8_t len, c
                              const char** err);
 
 // RF field off. Safe to call at any time (does nothing if NFC was never started). Called when an
-// app closes so a field is never left on. Forgets the current card.
+// app closes so a field is never left on. A later scan re-enables it. Forgets the current card.
 void nfc_service_stop();

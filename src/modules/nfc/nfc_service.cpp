@@ -90,7 +90,18 @@ bool ensure_init(const char** err) {
     if (!g_nfc_a) return fail(err, "out of memory for NFC");
 
     g_state = State::Ready;
+    g_field_on = true;  // configure_nfc_a() starts the field during begin()
     Serial.printf("[NFC] ready, heap %u -> %u bytes\n", (unsigned)heap_before, (unsigned)ESP.getFreeHeap());
+    return true;
+}
+
+bool ensure_field_on(const char** err) {
+    if (g_field_on) return true;
+    if (!g_unit->enableField()) {
+        set_err(err, "failed to enable NFC field");
+        return false;
+    }
+    g_field_on = true;
     return true;
 }
 
@@ -160,7 +171,7 @@ bool prepare_block_io(uint16_t block, const char** err) {
     }
 
     g_units->update();
-    g_field_on = true;
+    if (!ensure_field_on(err)) return false;
 
     if (!g_active) {
         g_auth.valid = false;
@@ -215,7 +226,7 @@ NfcScanStatus nfc_service_scan(NfcCardInfo& out, uint32_t timeout_ms, const char
     if (!ensure_init(err)) return NFC_SCAN_ERROR;
 
     g_units->update();
-    g_field_on = true;
+    if (!ensure_field_on(err)) return NFC_SCAN_ERROR;
 
     // A scan starts from scratch: the polling below wakes and halts the card, which ends any
     // block-access session, and a key that failed earlier gets another chance.
@@ -364,10 +375,15 @@ bool nfc_service_write_block(uint16_t block, const uint8_t* data, uint8_t len, c
 }
 
 void nfc_service_stop() {
-    if (g_state != State::Ready || !g_field_on) return;
-    SpiBusGuard bus;
-    g_unit->disableField();
-    g_field_on = false;
+    if (g_state != State::Ready) return;
+    if (g_field_on) {
+        SpiBusGuard bus;
+        if (g_unit->disableField()) {
+            g_field_on = false;
+        } else {
+            Serial.println("[NFC] failed to disable NFC field");
+        }
+    }
     g_have_last = false;   // with the field off a card loses power, so it must be identified again
     g_active = false;
     g_auth.valid = false;
