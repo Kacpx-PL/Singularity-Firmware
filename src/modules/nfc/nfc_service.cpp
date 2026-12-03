@@ -1,0 +1,375 @@
+#include "nfc_service.h"
+#include "../spi_bus/spi_bus.h"
+
+#include <Arduino.h>
+#include <SPI.h>
+#include <M5Unified.h>   // must come before the wiring helper
+#include <M5UnitUnified.h>
+#include <M5UnitUnifiedNFC.h>
+#include <wiring/m5_unit_unified_wiring.hpp>
+
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace classic = m5::nfc::a::mifare::classic;
+
+enum class State : uint8_t { Idle, Ready, Failed };
+
+State g_state = State::Idle;
+bool g_field_on = false;
+
+// Created on first use and then kept for good: the library hands `this` to its IRQ handler and
+// the unit registry, so tearing them down is not worth the risk. About a few KB of heap.
+m5::unit::UnitUnified* g_units = nullptr;
+m5::unit::CapCC1101NFC* g_unit = nullptr;
+m5::nfc::NFCLayerA* g_nfc_a = nullptr;
+
+// The card that is currently on the cap. It is identified once; later polls only check that the
+// same UID is still there and hand this back.
+NfcCardInfo g_last = {};
+m5::nfc::a::PICC g_picc{};   // the identified PICC, needed to re-activate the card for block access
+uint8_t g_last_uid[10] = {};
+bool g_have_last = false;
+
+// Block access session. After a scan the card is halted; the first read/write re-activates it and
+// it then stays selected until the next scan, a failed operation or nfc_service_stop().
+bool g_active = false;
+
+struct AuthState {
+    bool valid;
+    uint16_t sector;
+    bool key_b;
+    uint8_t key[6];
+};
+AuthState g_auth = {};        // last successful MIFARE Classic authentication of the active session
+AuthState g_auth_fail = {};   // last failed one, so a sector with a wrong key fails fast
+
+void set_err(const char** err, const char* msg) {
+    if (err) *err = msg;
+}
+
+bool fail(const char** err, const char* msg) {
+    g_state = State::Failed;
+    Serial.printf("[NFC] %s\n", msg);
+    set_err(err, msg);
+    return false;
+}
+
+// Caller holds the SpiBusGuard.
+bool ensure_init(const char** err) {
+    if (g_state == State::Ready) return true;
+    if (g_state == State::Failed) {
+        set_err(err, "NFC init failed earlier (reboot to retry)");
+        return false;
+    }
+    if (!nfc_service_available()) {
+        // Not sticky: the cap can't appear at runtime, but this is a plain "no cap" answer.
+        set_err(err, "no CC1101/NFC cap detected");
+        return false;
+    }
+
+    const uint32_t heap_before = ESP.getFreeHeap();
+
+    g_units = new (std::nothrow) m5::unit::UnitUnified();
+    g_unit = new (std::nothrow) m5::unit::CapCC1101NFC();
+    if (!g_units || !g_unit) return fail(err, "out of memory for NFC");
+
+    // ST25R3916 over SPI: mode 1, 10 MHz, CS (G6) and IRQ (G4) are fixed inside the library.
+    // The shared SPI bus is already running (storage_init), addSPI only begins it if it isn't.
+    // The library opens its own transaction with these settings for every register access.
+    if (!m5::unit::wiring::addSPI(*g_units, *g_unit, 10000000, 1) || !g_units->begin()) {
+        return fail(err, "NFC chip did not respond (check the cap / G3 POWER_EN)");
+    }
+
+    g_nfc_a = new (std::nothrow) m5::nfc::NFCLayerA(*g_unit);
+    if (!g_nfc_a) return fail(err, "out of memory for NFC");
+
+    g_state = State::Ready;
+    Serial.printf("[NFC] ready, heap %u -> %u bytes\n", (unsigned)heap_before, (unsigned)ESP.getFreeHeap());
+    return true;
+}
+
+bool same_uid(const m5::nfc::a::PICC& picc) {
+    return g_have_last && picc.size == g_last.uid_len && memcmp(picc.uid, g_last_uid, picc.size) == 0;
+}
+
+void fill_info(NfcCardInfo& out, const m5::nfc::a::PICC& picc, bool identified) {
+    memset(&out, 0, sizeof(out));
+    snprintf(out.tech, sizeof(out.tech), "A");
+    snprintf(out.type, sizeof(out.type), "%s", picc.typeAsString().c_str());
+
+    uint8_t n = picc.size;
+    if (n > sizeof(picc.uid)) n = sizeof(picc.uid);
+    out.uid_len = n;
+    size_t pos = 0;
+    for (uint8_t i = 0; i < n && pos + 3 < sizeof(out.uid); i++) {
+        pos += snprintf(out.uid + pos, sizeof(out.uid) - pos, i ? ":%02X" : "%02X", picc.uid[i]);
+    }
+
+    out.atqa = picc.atqa;
+    out.sak = picc.sak;
+    out.user_size = picc.userAreaSize();
+    out.total_size = picc.totalSize();
+    out.iso14443_4 = picc.isISO14443_4();
+    out.identified = identified;
+
+    // Block access: MIFARE Classic (16-byte blocks, keyed) and Ultralight/NTAG (4-byte pages).
+    // Blocks above 255 (none of these cards have them) can't be addressed by the library calls.
+    const bool is_classic = picc.isMifareClassic();
+    const bool is_pages = m5::nfc::a::supports_NFC(picc.type);
+    out.readable = picc.valid() && picc.blocks > 0 && picc.blocks <= 256 && (is_classic || is_pages);
+    if (out.readable) {
+        out.needs_key = is_classic;
+        out.unit = is_classic ? 16 : 4;
+        out.blocks = picc.blocks;
+        out.first_user = picc.firstUserBlock();
+        out.last_user = picc.lastUserBlock();
+    }
+}
+
+bool auth_matches(const AuthState& a, uint16_t sector, bool key_b, const uint8_t* key) {
+    return a.valid && a.sector == sector && a.key_b == key_b && memcmp(a.key, key, 6) == 0;
+}
+
+void auth_remember(AuthState& a, uint16_t sector, bool key_b, const uint8_t* key) {
+    a.valid = true;
+    a.sector = sector;
+    a.key_b = key_b;
+    memcpy(a.key, key, 6);
+}
+
+// Common start of a block operation. Caller holds the SpiBusGuard.
+bool prepare_block_io(uint16_t block, const char** err) {
+    if (!ensure_init(err)) return false;
+    if (!g_have_last) {
+        set_err(err, "no card: call nfc.scan() first");
+        return false;
+    }
+    if (!g_last.readable) {
+        set_err(err, "this card type has no block memory");
+        return false;
+    }
+    if (block >= g_last.blocks || block > 255) {
+        set_err(err, "block out of range for this card");
+        return false;
+    }
+
+    g_units->update();
+    g_field_on = true;
+
+    if (!g_active) {
+        g_auth.valid = false;
+        // Wakes the (halted) card and selects it as the identified PICC, so the layer knows its
+        // real type instead of the SAK-based guess that select() alone would give.
+        if (!g_nfc_a->reactivate(g_picc)) {
+            set_err(err, "card not found: keep it on the reader");
+            return false;
+        }
+        g_active = true;
+    }
+    return true;
+}
+
+// MIFARE Classic: authenticate the sector of `block` (unless this session already did with the
+// same key). A failed authentication drops the card out of the active state.
+bool classic_auth(uint16_t block, const NfcAccess& acc, const char** err) {
+    const uint16_t sector = classic::get_sector(block);
+    classic::Key key = classic::DEFAULT_KEY;
+    if (acc.has_key) memcpy(key.data(), acc.key, 6);
+
+    if (auth_matches(g_auth, sector, acc.key_b, key.data())) return true;
+    if (auth_matches(g_auth_fail, sector, acc.key_b, key.data())) {
+        set_err(err, "authentication failed (wrong key?)");   // don't hammer the card again
+        return false;
+    }
+
+    const uint16_t trailer = classic::get_sector_trailer_block(block);
+    const bool ok = acc.key_b ? g_nfc_a->mifareClassicAuthenticateB(trailer, key)
+                              : g_nfc_a->mifareClassicAuthenticateA(trailer, key);
+    if (!ok) {
+        auth_remember(g_auth_fail, sector, acc.key_b, key.data());
+        g_auth.valid = false;
+        g_active = false;   // a failed authentication leaves the card unselected
+        set_err(err, "authentication failed (wrong key?)");
+        return false;
+    }
+    auth_remember(g_auth, sector, acc.key_b, key.data());
+    return true;
+}
+
+}  // namespace
+
+bool nfc_service_available() {
+    return spi_bus_cap_type() == SPI_CAP_CC1101;
+}
+
+NfcScanStatus nfc_service_scan(NfcCardInfo& out, uint32_t timeout_ms, const char** err) {
+    set_err(err, nullptr);
+
+    SpiBusGuard bus;
+    if (!ensure_init(err)) return NFC_SCAN_ERROR;
+
+    g_units->update();
+    g_field_on = true;
+
+    // A scan starts from scratch: the polling below wakes and halts the card, which ends any
+    // block-access session, and a key that failed earlier gets another chance.
+    g_active = false;
+    g_auth.valid = false;
+    g_auth_fail.valid = false;
+
+    // Poll with WUPA, not REQA (what the library's detect() uses). Reading a card halts it, and a
+    // halted card ignores REQA, so a card resting on the cap would vanish after its first read.
+    // WUPA answers both idle and halted cards. It polls for the whole timeout when nothing is there.
+    m5::nfc::a::PICC picc{};
+    bool seen = false;
+    const uint32_t start = millis();
+    do {
+        if (g_nfc_a->wakeup(picc.atqa)) {
+            seen = true;
+            break;
+        }
+    } while (millis() - start < timeout_ms);
+
+    if (!seen) {
+        g_have_last = false;   // the card was taken away
+        return NFC_SCAN_NONE;
+    }
+
+    if (!g_nfc_a->select(picc)) {
+        // Something answered but could not be selected (a collision, a glitch): keep reporting
+        // the card we already know instead of flickering.
+        if (g_have_last) {
+            out = g_last;
+            return NFC_SCAN_FOUND;
+        }
+        return NFC_SCAN_NONE;
+    }
+
+    if (same_uid(picc)) {
+        g_nfc_a->deactivate();   // halt it again, it is woken by the next poll
+        out = g_last;
+        return NFC_SCAN_FOUND;
+    }
+
+    // A new card: identify it once. Halt it first so identify() starts from the same state that
+    // the library's own detect() leaves a card in; identify() asks the card for more than the SAK
+    // byte (GET_VERSION etc.) and halts it again afterwards.
+    g_nfc_a->deactivate();
+    const bool identified = g_nfc_a->identify(picc);
+    g_nfc_a->deactivate();
+
+    g_picc = picc;
+    fill_info(g_last, picc, identified);
+    memcpy(g_last_uid, picc.uid, sizeof(g_last_uid));
+    g_have_last = true;
+
+    out = g_last;
+    return NFC_SCAN_FOUND;
+}
+
+bool nfc_service_read_block(uint16_t block, const NfcAccess& acc, uint8_t* out, uint8_t* out_len,
+                            const char** err) {
+    set_err(err, nullptr);
+
+    SpiBusGuard bus;
+    if (!prepare_block_io(block, err)) return false;
+
+    bool ok;
+    uint8_t len;
+    if (g_picc.isMifareClassic()) {
+        if (!classic_auth(block, acc, err)) return false;
+        ok = g_nfc_a->read16(out, (uint8_t)block);
+        len = 16;
+    } else {
+        ok = g_nfc_a->read4(out, (uint8_t)block);   // one 4-byte page
+        len = 4;
+    }
+
+    if (!ok) {
+        g_active = false;   // the card is probably no longer selected, the next call re-activates it
+        set_err(err, "read failed");
+        return false;
+    }
+    if (out_len) *out_len = len;
+    return true;
+}
+
+bool nfc_service_write_block(uint16_t block, const uint8_t* data, uint8_t len, const NfcAccess& acc,
+                             const char** err) {
+    set_err(err, nullptr);
+
+    SpiBusGuard bus;
+    if (!prepare_block_io(block, err)) return false;
+
+    const bool is_classic = g_picc.isMifareClassic();
+    if (len != g_last.unit) {
+        set_err(err, is_classic ? "data must be exactly 16 bytes (one MIFARE Classic block)"
+                                : "data must be exactly 4 bytes (one page)");
+        return false;
+    }
+
+    // Protected blocks: refuse up front with a clear message unless the caller forces it.
+    if (!acc.force) {
+        if (is_classic) {
+            if (block == 0) {
+                set_err(err, "block 0 is protected (force=true overrides)");
+                return false;
+            }
+            if (classic::is_sector_trailer_block(block)) {
+                set_err(err, "sector trailer is protected (force=true overrides)");
+                return false;
+            }
+        } else if (!g_picc.isUserBlock((uint8_t)block)) {
+            set_err(err, "page is outside the user area (force=true overrides)");
+            return false;
+        }
+    }
+
+    bool ok;
+    if (is_classic) {
+        if (!classic_auth(block, acc, err)) return false;
+        ok = g_nfc_a->write16((uint8_t)block, data, len, !acc.force);
+    } else {
+        ok = g_nfc_a->write4((uint8_t)block, data, len, !acc.force);
+    }
+    if (!ok) {
+        g_active = false;
+        set_err(err, "write failed");
+        return false;
+    }
+
+    // Read it back, except for forced writes: trailers don't read back as written (keys are
+    // masked) and lock/OTP bytes are not plain storage.
+    if (!acc.force) {
+        uint8_t back[16] = {};
+        const bool rb = is_classic ? g_nfc_a->read16(back, (uint8_t)block)
+                                   : g_nfc_a->read4(back, (uint8_t)block);
+        if (!rb) {
+            g_active = false;
+            set_err(err, "written, but the verify read failed");
+            return false;
+        }
+        if (memcmp(back, data, len) != 0) {
+            set_err(err, "verify failed: the card holds different data");
+            return false;
+        }
+    }
+    return true;
+}
+
+void nfc_service_stop() {
+    if (g_state != State::Ready || !g_field_on) return;
+    SpiBusGuard bus;
+    g_unit->disableField();
+    g_field_on = false;
+    g_have_last = false;   // with the field off a card loses power, so it must be identified again
+    g_active = false;
+    g_auth.valid = false;
+    g_auth_fail.valid = false;
+}

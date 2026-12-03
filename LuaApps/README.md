@@ -81,6 +81,9 @@ end
 local content = storage_read("/singularity/system/config.lua")  -- returns nil if file doesn't exist
 storage_write("/path/to/file.txt", "Hello World!")
 storage_exists("/path/to/file")
+storage_write_bytes("/path/file.bin", data [, append]) -- binary-safe write (NUL bytes ok), true = append
+storage_read_bytes("/path/file.bin", offset, length)  -- binary-safe read, 1..8192 bytes, string or nil
+storage_size("/path/file.bin")                        -- size in bytes, nil if missing
 ```
 
 Every app has its own folder, and `sys.appDir()` tells you where it is. Where an app lives depends on how the user organised their SD card (apps can sit inside folders), so never hardcode the path; build it from `sys.appDir()`. Writing to a path whose folders don't exist yet creates them.
@@ -237,6 +240,59 @@ if ir.receiveAvbl() then
 end
 ```
 
+### NFC (CC1101 + NFC cap)
+
+Needs the CC1101 + NFC cap (the firmware detects it at boot, a cap icon shows in the status bar). Uses M5Stack's M5Unit-NFC library. Only NFC-A cards are scanned for now (MIFARE, NTAG, most access cards).
+
+```lua
+nfc.available()                -- true if the CC1101 + NFC cap was found at boot
+local card, err = nfc.scan()   -- one polling round, call it from update()
+nfc.stop()                     -- RF field off (also done automatically when the app closes)
+```
+
+`nfc.scan([timeout_ms])` waits up to `timeout_ms` (default 60, 10..1000) for a card, **blocking that long when none is present**, so keep it short. The first call also starts the NFC chip and turns the RF field on (about 100-300 ms once).
+
+It returns a table when a card is present, `nil` when there is none, and `nil, message` if NFC is unavailable or failed to start:
+
+```lua
+card = {
+    tech = "A",               -- NFC technology
+    type = "NTAG 215",        -- card type
+    uid = "04:A2:B3:C4",
+    uid_len = 4,              -- 4, 7 or 10
+    atqa = 68, sak = 0,       -- raw ISO 14443-3 answers
+    user_size = 504,          -- bytes of user memory (0 if unknown)
+    total_size = 540,
+    iso14443_4 = false,
+    identified = true,        -- false: the type is only a guess from the SAK byte
+    readable = true,          -- nfc.read / nfc.write work for this card
+    needs_key = false,        -- MIFARE Classic: every sector needs a key
+    unit = 4,                 -- bytes per block: 16 (MIFARE Classic) or 4 (NTAG/Ultralight page)
+    blocks = 135,             -- number of blocks/pages
+    first_user = 4,           -- first user block/page
+    last_user = 129,          -- last user block/page
+}
+```
+
+#### Reading and writing blocks
+
+After `nfc.scan()` found a card (keep it on the reader), you can read and write single blocks. MIFARE Classic has 16-byte blocks and needs a key per sector, NTAG/Ultralight have 4-byte pages. Other card types (DESFire, ...) are identified but have `readable = false`. Data is a binary Lua string.
+
+```lua
+local data, err = nfc.read(block [, access])         -- string of card.unit bytes | nil, error
+local ok,   err = nfc.write(block, data [, access])  -- true | nil, error
+```
+
+`access` is an optional table: `{ key = "FFFFFFFFFFFF", keyType = "A", force = false }`. `key` (12 hex digits, default `FFFFFFFFFFFF`) and `keyType` (`"A"` or `"B"`) are for MIFARE Classic. Every read or write is one call, so an app can loop over blocks in `update()` and draw a progress bar. If a sector's key is wrong the error mentions "authentication" and further blocks of that sector fail immediately.
+
+Writes are guarded: block 0, MIFARE Classic sector trailers and NTAG config/lock pages are refused (error mentions "protected" or "outside the user area"), and the data is read back and verified. `force = true` lifts both checks and **can permanently lock or brick a card**; nothing in the example apps uses it.
+
+A dump is just a loop that collects the blocks; save it with `storage_write_bytes` (see Storage). The `nfc_dump` and `nfc_write` example apps in this folder do that, with a block range, progress bar, one card per ENTER press and a key prompt.
+
+A card that stays on the cap keeps being reported on every call (identified once, then only its UID is re-checked), and `nfc.scan()` returns `nil` once it is taken away. Compare `card.uid` between calls to notice a change.
+
+See the `nfc_scan` example app in this folder.
+
 ### GPIO
 
 ```lua
@@ -325,7 +381,7 @@ end
 
 **File browser:**
 ```lua
-gfx.fileBrowserStart("/singularity/system/ir_db", false)  -- root path, folder-select-only mode
+gfx.fileBrowserStart("/singularity/system/ir_db", false)  -- root path, folder-select-only mode; optional 3rd argument: file extension to list (default ".ir", "" = all)
 gfx.fileBrowserDraw()
 
 function on_key(key)

@@ -5,6 +5,7 @@
 #include "../modules/http/http_service.h"
 #include "../modules/i2c/i2c_service.h"
 #include "../modules/sound/sound_service.h"
+#include "../modules/nfc/nfc_service.h"
 
 extern "C" {
     #include "lua.h"
@@ -215,6 +216,7 @@ void lua_core_init() {
     register_http_bindings(L);
     register_i2c_bindings(L);
     register_sound_bindings(L);
+    register_nfc_bindings(L);
     registergfx_bindings(L);
 
     register_storage_bindings(L); // defined here
@@ -251,6 +253,7 @@ void lua_core_reset_app() {
     http_cleanup();
     i2c_end();            // give the Grove port back (and re-enable IR receive)
     sound_stop();         // an app must never leave a tone playing
+    nfc_service_stop();   // RF field off, an app must never leave it on
     g_app_dir.clear();
     if (L) {
         lua_pushglobaltable(L);
@@ -367,10 +370,57 @@ static int l_storage_exists(lua_State* L) {
     return 1;
 }
 
+// storage_write_bytes(path, data [, append]) -> bool
+// Binary-safe: `data` is any Lua string, NUL bytes included. append=true adds to the end of the file.
+static int l_storage_write_bytes(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 2, &len);
+    bool append = lua_toboolean(L, 3);
+    lua_pushboolean(L, storage_write_bytes(path, (const uint8_t*)data, len, append));
+    return 1;
+}
+
+// storage_read_bytes(path, offset, length) -> string | nil
+// Binary-safe. Returns up to `length` bytes (1..8192) starting at `offset`, nil if the file can't
+// be opened. The string is shorter than `length` at the end of the file.
+static int l_storage_read_bytes(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    lua_Integer offset = luaL_checkinteger(L, 2);
+    lua_Integer length = luaL_checkinteger(L, 3);
+    if (offset < 0) return luaL_argerror(L, 2, "offset must be >= 0");
+    if (length < 1 || length > 8192) return luaL_argerror(L, 3, "length must be 1..8192");
+
+    // Lua-managed buffer, same reasoning as l_storage_read (errors longjmp past C++ cleanup).
+    luaL_Buffer b;
+    char* buf = luaL_buffinitsize(L, &b, (size_t)length);
+    long n = storage_read_bytes(path, (size_t)offset, (uint8_t*)buf, (size_t)length);
+    if (n < 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    luaL_pushresultsize(&b, (size_t)n);
+    return 1;
+}
+
+// storage_size(path) -> bytes | nil (nil if the file doesn't exist)
+static int l_storage_size(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    if (!storage_exists(path)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)storage_get_file_size(path));
+    return 1;
+}
+
 void register_storage_bindings(lua_State* L) {
     lua_register(L, "storage_read", l_storage_read);
     lua_register(L, "storage_write", l_storage_write);
     lua_register(L, "storage_exists", l_storage_exists);
+    lua_register(L, "storage_write_bytes", l_storage_write_bytes);
+    lua_register(L, "storage_read_bytes", l_storage_read_bytes);
+    lua_register(L, "storage_size", l_storage_size);
 }
 
 LuaManifest lua_core_load_manifest(const char* script) {
