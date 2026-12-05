@@ -190,6 +190,7 @@ local MENU_ITEMS = {
     { label = "Dump card",  file = "dump.lua" },
     { label = "Write card", file = "write.lua" },
     { label = "Find keys",  file = "keys.lua" },
+    { label = "Emulate card", file = "emulate.lua" },
 }
 
 local active = nil -- the currently loaded screen module, or nil when showing this menu

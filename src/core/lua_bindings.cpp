@@ -1127,12 +1127,114 @@ static int l_nfc_write(lua_State* L) {
     return 1;
 }
 
+// ---- NFC emulation (NTAG 2xx / MIFARE Ultralight only - see nfc_service.h) ----
+
+// nfc.emulateMemSize(type) -> integer | nil
+// How many bytes of memory nfc.emulateStart() needs for this type, or nil if the type can't be
+// emulated (only "MIFARE Ultralight" and the NTAG 2xx family can - not MIFARE Classic).
+static int l_nfc_emulate_mem_size(lua_State* L) {
+    const char* type = luaL_checkstring(L, 1);
+    uint32_t size = nfc_service_emulate_memory_size(type);
+    if (size == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)size);
+    return 1;
+}
+
+// Parses a UID string, with or without ":" separators (the same format nfc.scan()'s card.uid
+// uses), into bytes. Returns the byte count (4 or 7), or 0 if it isn't a valid UID of one of
+// those lengths.
+static uint8_t nfc_parse_uid(const char* s, uint8_t* out) {
+    uint8_t n = 0;
+    while (*s && n < 10) {
+        if (*s == ':') { s++; continue; }
+        int hi = nfc_hex_nibble(s[0]);
+        int lo = (s[0] && s[1]) ? nfc_hex_nibble(s[1]) : -1;
+        if (hi < 0 || lo < 0) return 0;
+        out[n++] = (uint8_t)((hi << 4) | lo);
+        s += 2;
+    }
+    if (*s) return 0;   // leftover input (odd-length hex, or too many bytes)
+    return n;
+}
+
+// nfc.emulateStart(type, uid, data) -> true | nil, error
+// Starts emulating a tag. `type` is one of the strings nfc.scan() returns ("NTAG 213",
+// "MIFARE Ultralight", ...) - only NTAG 2xx and "MIFARE Ultralight" can be emulated, not MIFARE
+// Classic or anything else. `uid` is 4 or 7 bytes of hex, with or without ":" (e.g. straight from
+// a previous card.uid). `data` is the tag's starting memory as a binary string (e.g. read with
+// storage_read_bytes from a dump); it is copied, so it may be shorter than
+// nfc.emulateMemSize(type) (the rest reads back as zero) but not longer.
+// The chip can only be a reader or a tag at a time: this ends any nfc.scan() session, and
+// nfc.emulateStop() (or the app closing) ends emulation and switches back to reader mode.
+static int l_nfc_emulate_start(lua_State* L) {
+    const char* type = luaL_checkstring(L, 1);
+    const char* uid_str = luaL_checkstring(L, 2);
+    size_t data_len = 0;
+    const char* data = luaL_checklstring(L, 3, &data_len);
+
+    uint8_t uid[10] = {};
+    uint8_t uid_len = nfc_parse_uid(uid_str, uid);
+    if (uid_len != 4 && uid_len != 7) {
+        return luaL_argerror(L, 2, "uid must be 4 or 7 bytes of hex, e.g. \"04A1B2C3\" or \"04:A1:B2:C3\"");
+    }
+
+    const char* err = nullptr;
+    bool ok = nfc_service_emulate_start(type, uid, uid_len, (const uint8_t*)data, (uint32_t)data_len, &err);
+    lua_core_watchdog_kick();
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "failed to start emulation");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// nfc.emulateUpdate() - no longer needed for normal use: the firmware's own main loop now
+// drives this automatically (a reader's activation cycle can finish in single-digit
+// milliseconds, too tight for an app's own update() cadence to catch reliably). Kept callable
+// for manual testing; calling it is harmless, just a redundant extra poll.
+static int l_nfc_emulate_update(lua_State* L) {
+    nfc_service_emulate_update();
+    return 0;
+}
+
+// nfc.emulateActive() -> true while a tag is being emulated
+static int l_nfc_emulate_active(lua_State* L) {
+    lua_pushboolean(L, nfc_service_emulate_active());
+    return 1;
+}
+
+// nfc.emulateState() -> "off"|"idle"|"ready"|"active"|"halt" while emulating, "" otherwise.
+// idle/ready/active/halt all mean a reader is there right now; "off" means still waiting for one.
+static int l_nfc_emulate_state(lua_State* L) {
+    lua_pushstring(L, nfc_service_emulate_state());
+    return 1;
+}
+
+// nfc.emulateStop() - ends emulation and switches the chip back to reader mode. Also done
+// automatically when the app closes. Safe to call at any time.
+static int l_nfc_emulate_stop(lua_State* L) {
+    nfc_service_emulate_stop();
+    return 0;
+}
+
 static const luaL_Reg nfc_lib[] = {
     {"available", l_nfc_available},
     {"scan", l_nfc_scan},
     {"read", l_nfc_read},
     {"write", l_nfc_write},
     {"stop", l_nfc_stop},
+    {"emulateMemSize", l_nfc_emulate_mem_size},
+    {"emulateStart", l_nfc_emulate_start},
+    {"emulateUpdate", l_nfc_emulate_update},
+    {"emulateActive", l_nfc_emulate_active},
+    {"emulateState", l_nfc_emulate_state},
+    {"emulateStop", l_nfc_emulate_stop},
     {NULL, NULL}
 };
 
