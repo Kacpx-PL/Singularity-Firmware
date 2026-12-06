@@ -102,10 +102,10 @@ uint32_t nfc_service_emulate_memory_size(const char* type);
 bool nfc_service_emulate_start(const char* type, const uint8_t* uid, uint8_t uid_len,
                                const uint8_t* data, uint32_t data_len, const char** err);
 
-// Drives the emulation state machine. Called every iteration of the firmware's own main loop
-// (see main.cpp) rather than from a Lua app's update() - a reader's activation cycle can
-// complete in single-digit milliseconds, far tighter than an app's own update() cadence can
-// guarantee. Does nothing when not emulating, so it's cheap to call unconditionally.
+// Drives the emulation state machine. Call this repeatedly while emulating - see main.cpp,
+// which bursts several calls in a row every loop iteration rather than calling it once, because a
+// reader's activation cycle can complete in single-digit milliseconds. Does nothing when not
+// emulating, so it's cheap to call unconditionally.
 void nfc_service_emulate_update();
 
 // True while a tag is being emulated.

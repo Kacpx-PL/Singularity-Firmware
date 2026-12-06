@@ -6,8 +6,6 @@
 #include <M5Unified.h>   // must come before the wiring helper
 #include <M5UnitUnified.h>
 #include <M5UnitUnifiedNFC.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
 #include <wiring/m5_unit_unified_wiring.hpp>
 
 #include <cstdio>
@@ -35,23 +33,6 @@ bool g_emulating = false;
 std::vector<uint8_t> g_emu_mem;  // backing memory for the emulated tag; EmulationLayerA writes
                                   // straight into this as the reader writes to the tag
 m5::nfc::EmulationLayerA::State g_emu_last_logged = m5::nfc::EmulationLayerA::State::None;
-
-// Dedicated polling task (see nfc_service_emulate_start()): a reader's activation cycle can
-// complete in single-digit milliseconds, far tighter than the app/menu loop's own cadence can
-// guarantee (display, keyboard scanning and Lua dispatch all sit in front of it), so emulation
-// is polled from its own task instead, pinned away from that loop entirely.
-TaskHandle_t g_emu_task = nullptr;
-volatile bool g_emu_task_stop = false;
-volatile bool g_emu_task_exited = false;
-
-void nfc_emu_poll_task(void*) {
-    while (!g_emu_task_stop) {
-        nfc_service_emulate_update();
-        vTaskDelay(pdMS_TO_TICKS(1));   // plenty tight for this (native test needed ~9ms), barely any CPU
-    }
-    g_emu_task_exited = true;
-    vTaskDelete(nullptr);   // self-delete: never done to this task from the outside (see stop())
-}
 
 // The card that is currently on the cap. It is identified once; later polls only check that the
 // same UID is still there and hand this back.
@@ -536,10 +517,6 @@ bool nfc_service_emulate_start(const char* type, const uint8_t* uid, uint8_t uid
 
     g_emulating = true;
     g_emu_last_logged = m5::nfc::EmulationLayerA::State::None;  // fresh session: log its first state too
-
-    g_emu_task_stop = false;
-    g_emu_task_exited = false;
-    xTaskCreatePinnedToCore(nfc_emu_poll_task, "nfc_emu", 4096, nullptr, 5, &g_emu_task, 0);
     return true;
 }
 
@@ -576,18 +553,6 @@ const char* nfc_service_emulate_state() {
 void nfc_service_emulate_stop() {
     if (!g_emulating) return;
 
-    if (g_emu_task) {
-        // Ask the poll task to stop and wait for it to actually exit, rather than vTaskDelete()-ing
-        // it from here: it might be in the middle of a SpiBusGuard (holding the SPI mutex) at any
-        // given moment, and killing a task doesn't run C++ destructors - that would leave the
-        // mutex locked forever and silently break the SD card too.
-        g_emu_task_stop = true;
-        while (!g_emu_task_exited) {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-        g_emu_task = nullptr;
-    }
-
     SpiBusGuard bus;
 
     if (g_emu_a) g_emu_a->end();
@@ -607,14 +572,16 @@ void nfc_service_emulate_stop() {
     g_emu_mem.shrink_to_fit();
 
     // Reader state was left behind when emulation started: force a fresh scan next time. Field:
-    // configure_nfc_a() (run by configureNFCMode() above) already finishes by properly turning the
-    // field back on via nfc_initial_field_on() - the real ISO14443-A sequence, not the simpler
-    // enableField(). Marking it "on" here when that succeeded avoids the next scan() calling
-    // enableField() on top of it, which would stop and crudely re-raise an already-correctly-
-    // -initialized field instead of leaving it alone - very plausibly why scanning stopped seeing
-    // any card after a session that included emulation. If the switch itself failed, falling back
-    // to false at least gives the old enableField() path a chance to recover.
+    // despite configure_nfc_a() (run by configureNFCMode() above) reporting success, don't trust it
+    // to have actually energized the antenna. Its last step, nfc_initial_field_on(), issues
+    // CMD_NFC_INITIAL_FIELD_ON - a chip command with its own built-in RF collision-avoidance check
+    // (don't drive a field if one looks already present) - and never checks that command's result
+    // before blindly reporting success. If the external field detector has any lingering state from
+    // just having been a passive target, that collision check can silently refuse to really turn the
+    // field on, while everything above still says "ok". Forcing g_field_on false here means the next
+    // scan() calls the simpler enableField() (no collision-avoidance gating, just a direct bit-set)
+    // instead of trusting that the field is already properly up.
     g_have_last = false;
     g_active = false;
-    g_field_on = mode_ok;
+    g_field_on = false;
 }
