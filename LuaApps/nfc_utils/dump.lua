@@ -129,7 +129,7 @@ local function finish()
     local name = base .. "_" .. uid .. (from > 0 and ("_b" .. from) or "") .. ".bin"
 
     state = "done"
-    if not storage_write_bytes(DUMP_DIR .. "/" .. name, data) then
+    if not storage.writeBytes(DUMP_DIR .. "/" .. name, data) then
         ctx.sfx.err()
         ctx.text_screen("Save failed", { "Could not write", name, "", "ENTER = try again", "BACKSPACE = menu" }, ctx.theme.bad)
         return

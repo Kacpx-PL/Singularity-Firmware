@@ -142,7 +142,7 @@ local function finish_keyed_dump()
     local name = base .. "_" .. uid .. "_keyed.bin"
 
     state = "msg_home"
-    if not storage_write_bytes(DUMP_DIR .. "/" .. name, data) then
+    if not storage.writeBytes(DUMP_DIR .. "/" .. name, data) then
         ctx.sfx.err()
         ctx.text_screen("Save failed", { "Could not write", name, "", "BACKSPACE = menu" }, ctx.theme.bad)
         return

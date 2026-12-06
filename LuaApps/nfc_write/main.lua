@@ -68,7 +68,7 @@ end
 -- ---------------------------------------------------------------- screens
 
 local function show_browse()
-    if not storage_exists(DUMP_DIR) then
+    if not storage.exists(DUMP_DIR) then
         state = "empty"
         text_screen("NFC Write", { "No dumps found.", "", "Make one with NFC Dump first.", DUMP_DIR }, YELLOW)
         return
@@ -233,7 +233,7 @@ local function write_some()
 end
 
 local function pick_file(path)
-    local size = storage_size(path)
+    local size = storage.size(path)
     if not size or size == 0 then
         note("NFC Write", { "That file is empty." }, RED)
         return
@@ -242,7 +242,7 @@ local function pick_file(path)
         note("NFC Write", { "File too big (max 8 KB)." }, RED)
         return
     end
-    data = storage_read_bytes(path, 0, size)
+    data = storage.readBytes(path, 0, size)
     if not data or #data ~= size then
         note("NFC Write", { "Could not read the file." }, RED)
         return

@@ -1,7 +1,7 @@
 -- NFC Utils: Scan, Dump, Write and Key Finder combined into one app, sharing one in-RAM key map.
 --
 -- Each screen lives in its own file (scan.lua / dump.lua / write.lua / keys.lua) in this app's
--- folder and is loaded on demand with storage_read()+load() - only one screen's code is ever in
+-- folder and is loaded on demand with storage.read()+load() - only one screen's code is ever in
 -- memory at a time, and it's dropped (and garbage collected) when you go back to this menu.
 -- keycrack.lua is a shared library (not a screen) that dump/write/keys all load when they need
 -- to brute-force a card's keys.
@@ -202,7 +202,7 @@ local show_menu
 local function load_module(filename)
     local dir = sys.appDir()
     if not dir then return nil, "app folder unavailable (built-in app?)" end
-    local src = storage_read(dir .. "/" .. filename)
+    local src = storage.read(dir .. "/" .. filename)
     if not src then return nil, "missing " .. filename end
     local chunk, err = load(src, "@" .. filename)
     if not chunk then return nil, err end

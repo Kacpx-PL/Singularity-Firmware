@@ -78,21 +78,21 @@ end
 ### Storage (SD card)
 
 ```lua
-local content = storage_read("/singularity/system/config.lua")  -- returns nil if file doesn't exist
-storage_write("/path/to/file.txt", "Hello World!")
-storage_exists("/path/to/file")
-storage_write_bytes("/path/file.bin", data [, append]) -- binary-safe write (NUL bytes ok), true = append
-storage_read_bytes("/path/file.bin", offset, length)  -- binary-safe read, 1..8192 bytes, string or nil
-storage_size("/path/file.bin")                        -- size in bytes, nil if missing
+local content = storage.read("/singularity/system/config.lua")  -- returns nil if file doesn't exist
+storage.write("/path/to/file.txt", "Hello World!")
+storage.exists("/path/to/file")
+storage.writeBytes("/path/file.bin", data [, append]) -- binary-safe write (NUL bytes ok), true = append
+storage.readBytes("/path/file.bin", offset, length)  -- binary-safe read, 1..8192 bytes, string or nil
+storage.size("/path/file.bin")                        -- size in bytes, nil if missing
 ```
 
 Every app has its own folder, and `sys.appDir()` tells you where it is. Where an app lives depends on how the user organised their SD card (apps can sit inside folders), so never hardcode the path; build it from `sys.appDir()`. Writing to a path whose folders don't exist yet creates them.
 
 ```lua
 local dir = sys.appDir()
-local saved = storage_read(dir .. "/city.txt")     -- nil on the first launch
-storage_write(dir .. "/city.txt", "Berlin")
-storage_write(dir .. "/saves/slot1.txt", "...")    -- creates /saves automatically
+local saved = storage.read(dir .. "/city.txt")     -- nil on the first launch
+storage.write(dir .. "/city.txt", "Berlin")
+storage.write(dir .. "/saves/slot1.txt", "...")    -- creates /saves automatically
 ```
 
 ### WiFi
@@ -287,7 +287,7 @@ local ok,   err = nfc.write(block, data [, access])  -- true | nil, error
 
 Writes are guarded: block 0, MIFARE Classic sector trailers and NTAG config/lock pages are refused (error mentions "protected" or "outside the user area"), and the data is read back and verified. `force = true` lifts both checks and **can permanently lock or brick a card**; nothing in the example apps uses it.
 
-A dump is just a loop that collects the blocks; save it with `storage_write_bytes` (see Storage). The `nfc_dump` and `nfc_write` example apps in this folder do that, with a block range, progress bar, one card per ENTER press and a key prompt.
+A dump is just a loop that collects the blocks; save it with `storage.writeBytes` (see Storage). The `nfc_dump` and `nfc_write` example apps in this folder do that, with a block range, progress bar, one card per ENTER press and a key prompt.
 
 A card that stays on the cap keeps being reported on every call (identified once, then only its UID is re-checked), and `nfc.scan()` returns `nil` once it is taken away. Compare `card.uid` between calls to notice a change.
 

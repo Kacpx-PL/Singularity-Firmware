@@ -47,7 +47,7 @@ local function access_for_block(block)
 end
 
 local function show_browse()
-    if not storage_exists(DUMP_DIR) then
+    if not storage.exists(DUMP_DIR) then
         state = "empty"
         ctx.text_screen("Write Card", { "No dumps found.", "", "Make one with Dump Card first.", DUMP_DIR, "", "BACKSPACE = menu" }, ctx.theme.warn)
         return
@@ -276,7 +276,7 @@ local function write_some()
 end
 
 local function pick_file(path)
-    local size = storage_size(path)
+    local size = storage.size(path)
     if not size or size == 0 then
         note("Write Card", { "That file is empty." }, ctx.theme.bad)
         return
@@ -285,7 +285,7 @@ local function pick_file(path)
         note("Write Card", { "File too big (max 8 KB)." }, ctx.theme.bad)
         return
     end
-    data = storage_read_bytes(path, 0, size)
+    data = storage.readBytes(path, 0, size)
     if not data or #data ~= size then
         note("Write Card", { "Could not read the file." }, ctx.theme.bad)
         return

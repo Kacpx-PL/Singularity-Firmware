@@ -1,8 +1,8 @@
 -- Ensure default wifi config file exists
 local WIFI_CONFIG_PATH = "/singularity/system/wifi_networks.lua"
-if not storage_exists(WIFI_CONFIG_PATH) then
+if not storage.exists(WIFI_CONFIG_PATH) then
     local default_wifi_config = "return {\n    autoconnect = false,\n    networks = {},\n}\n"
-    storage_write(WIFI_CONFIG_PATH, default_wifi_config)
+    storage.write(WIFI_CONFIG_PATH, default_wifi_config)
 end
 
 local mode = "list"

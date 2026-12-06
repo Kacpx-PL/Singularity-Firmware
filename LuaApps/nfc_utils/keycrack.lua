@@ -17,7 +17,7 @@ local LIVENESS_EVERY = 40 -- re-check the card is still there every this many at
 -- bad_line_count. A line is a key if it's 12 hex digits; blank lines and "#" comments are
 -- skipped; anything else counts as a bad line.
 function M.parse_keys_file(path)
-    local content = storage_read(path)
+    local content = storage.read(path)
     if not content then return nil, "could not read that file" end
 
     local list, seen, bad = {}, {}, 0

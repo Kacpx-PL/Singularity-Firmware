@@ -414,13 +414,19 @@ static int l_storage_size(lua_State* L) {
     return 1;
 }
 
+static const luaL_Reg storage_lib[] = {
+    {"read", l_storage_read},
+    {"write", l_storage_write},
+    {"exists", l_storage_exists},
+    {"writeBytes", l_storage_write_bytes},
+    {"readBytes", l_storage_read_bytes},
+    {"size", l_storage_size},
+    {NULL, NULL}
+};
+
 void register_storage_bindings(lua_State* L) {
-    lua_register(L, "storage_read", l_storage_read);
-    lua_register(L, "storage_write", l_storage_write);
-    lua_register(L, "storage_exists", l_storage_exists);
-    lua_register(L, "storage_write_bytes", l_storage_write_bytes);
-    lua_register(L, "storage_read_bytes", l_storage_read_bytes);
-    lua_register(L, "storage_size", l_storage_size);
+    luaL_newlib(L, storage_lib);
+    lua_setglobal(L, "storage");
 }
 
 LuaManifest lua_core_load_manifest(const char* script) {

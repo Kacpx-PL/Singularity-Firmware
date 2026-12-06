@@ -40,7 +40,7 @@ local function guess_from_filename(path)
 end
 
 local function show_browse()
-    if not storage_exists(DUMP_DIR) then
+    if not storage.exists(DUMP_DIR) then
         state = "empty"
         ctx.text_screen("Emulate Card", { "No dumps found.", "", "Make one with Dump Card first.", DUMP_DIR, "", "BACKSPACE = menu" }, ctx.theme.warn)
         return
@@ -88,9 +88,9 @@ local function start_emulating()
         return
     end
 
-    local size = storage_size(file_path) or 0
+    local size = storage.size(file_path) or 0
     local read_len = math.min(size, needed)
-    local data = storage_read_bytes(file_path, 0, read_len) or ""
+    local data = storage.readBytes(file_path, 0, read_len) or ""
     local note = (size > needed) and string.format("File is %d bytes, using the first %d", size, needed) or ""
 
     local ok, err = nfc.emulateStart(chosen_type, uid_value, data)
