@@ -16,6 +16,7 @@
 -- without ever needing to "crack" it. Find Keys (and dump/write, when a card is completely
 -- unknown) brute-force a .keys file against a card and feed what they find back into this map.
 --
+-- convert .keys files using the prodived python script : python3 keyconverter.py target_file.keys outputfile.bin
 -- most complete key file - https://github.com/ikarus23/MifareClassicTool/tree/master/Mifare%20Classic%20Tool/app/src/main/assets/key-files
 local BACKSPACE = 8
 

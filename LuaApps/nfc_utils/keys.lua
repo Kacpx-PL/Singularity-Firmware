@@ -1,11 +1,12 @@
--- Find Keys: brute-forces a .keys file against a card and adds whatever it finds to this
+-- Find Keys: brute-forces a .bin key file against a card and adds whatever it finds to this
 -- session's shared key map (the same map Dump and Write read from automatically). Useful when
 -- you just want to work out a card's keys without committing to a dump or write yet, or want to
 -- throw a bigger/different key file at a card than its default pass used.
 --
--- Key file format: one 12-hex-digit key per line, upper or lower case. Lines starting with "#"
--- and blank lines are ignored. Put your most likely keys first - within a sector this tries
--- keys in file order and stops at the first one that works.
+-- Key file format: raw .bin, exactly 12 bytes per key, no separators, no comments - the output
+-- of the converter script. Order matters: within a sector keys are tried in file order and it
+-- stops at the first one that works, so put your most likely keys first. The file is streamed,
+-- never loaded - see keycrack.lua. The five well-known defaults are always tried before it.
 local M = {}
 local ctx
 local ENTER, BACKSPACE = 13, 8
@@ -14,7 +15,7 @@ local FIND_TIMEOUT_MS = 6000
 local DUMP_BLOCKS_PER_FRAME = 4
 
 local state = "browse"
-local keys, bad_lines, keys_path = {}, 0, nil
+local keys_src, key_total, keys_path = nil, 0, nil
 local card = nil
 local layout = nil
 local cracklib, cracker = nil, nil
@@ -26,12 +27,18 @@ local function ensure_cracklib()
     return cracklib
 end
 
+local function close_keys()
+    if keys_src then keys_src:close() end
+    keys_src, key_total = nil, 0
+end
+
 local function show_browse()
+    close_keys()
     state = "browse"
     gfx.clearScreen()
     gfx.drawText("Find Keys", 10, 24, 2, ctx.theme.accent)
-    gfx.drawText("Pick a .keys file (SD card)", 10, 42, 1, ctx.theme.dim)
-    gfx.fileBrowserStart("/", false, ".keys")
+    gfx.drawText("Pick a .bin key file (SD card)", 10, 42, 1, ctx.theme.dim)
+    gfx.fileBrowserStart("/", false, ".bin")
     gfx.fileBrowserDraw()
 end
 
@@ -39,7 +46,7 @@ local function show_loaded()
     state = "loaded"
     local lines = {
         keys_path,
-        #keys .. " keys loaded" .. (bad_lines > 0 and (", " .. bad_lines .. " bad lines skipped") or ""),
+        key_total .. " keys, " .. (key_total * 12) .. " bytes",
         "",
         "ENTER = find a card",
         "BACKSPACE = pick another file",
@@ -47,20 +54,18 @@ local function show_loaded()
     ctx.text_screen("Find Keys", lines)
 end
 
+-- Opens the file as a stream and validates its size before a single card is touched: a .bin that
+-- isn't a whole number of 12-byte records misaligns every key after the break.
 local function load_keys(path)
     local cl = ensure_cracklib()
-    local list, info = cl.parse_keys_file(path)
-    if not list then
-        ctx.text_screen("Find Keys", { "Couldn't read that file:", tostring(info), "", "BACKSPACE = back" }, ctx.theme.bad)
+    close_keys()
+    local src, err = cl.open_bin(path)
+    if not src then
+        ctx.text_screen("Find Keys", { "Can't use that file:", tostring(err), "", "BACKSPACE = back" }, ctx.theme.bad)
         state = "msg_browse"
         return
     end
-    if #list == 0 then
-        ctx.text_screen("Find Keys", { "No valid keys in that file.", "(need 12 hex digits per line)", "", "BACKSPACE = back" }, ctx.theme.bad)
-        state = "msg_browse"
-        return
-    end
-    keys, bad_lines, keys_path = list, info, path
+    keys_src, key_total, keys_path = src, src:count(), path
     show_loaded()
 end
 
@@ -88,7 +93,9 @@ end
 local function begin_cracking()
     layout = ctx.sector_layout(card.blocks)
     local cl = ensure_cracklib()
-    cracker = cl.new(ctx, card, keys, ctx.keymap.snapshot(card.uid))
+    keys_src:reset()
+    cracker = cl.new(ctx, card, cl.chain(cl.list_source(cl.PRIORITY_KEYS), keys_src),
+        ctx.keymap.snapshot(card.uid))
     state = "cracking"
     gfx.clearScreen()
     gfx.drawText(card.type, 6, 24, 2, ctx.theme.accent)
@@ -144,7 +151,7 @@ local function finish_keyed_dump()
     state = "msg_home"
     if not storage.writeBytes(DUMP_DIR .. "/" .. name, data) then
         ctx.sfx.err()
-        ctx.text_screen("Save failed", { "Could not write", name, "", "BACKSPACE = menu" }, ctx.theme.bad)
+        ctx.text_screen("Dump failed", { "Could not write", name, "", "BACKSPACE = menu" }, ctx.theme.bad)
         return
     end
 
@@ -199,6 +206,10 @@ end
 function M.open(c)
     ctx = c
     show_browse()
+end
+
+function M.close()
+    close_keys()
 end
 
 function M.update()
@@ -260,11 +271,12 @@ function M.on_key(key)
         local r = gfx.fileBrowserHandleKey(key)
         gfx.clearScreen()
         gfx.drawText("Find Keys", 10, 24, 2, ctx.theme.accent)
-        gfx.drawText("Pick a .keys file (SD card)", 10, 42, 1, ctx.theme.dim)
+        gfx.drawText("Pick a .bin key file (SD card)", 10, 42, 1, ctx.theme.dim)
         gfx.fileBrowserDraw()
         if r == 1 then
             load_keys(gfx.fileBrowserGetSelectedPath())
         elseif key == BACKSPACE then
+            close_keys()
             ctx.home()
         end
 
@@ -296,6 +308,7 @@ function M.on_key(key)
         if key == ENTER and known > 0 then
             finding_for_dump()
         elseif key == BACKSPACE then
+            close_keys()
             ctx.home()
         end
 
@@ -303,11 +316,11 @@ function M.on_key(key)
         if key == BACKSPACE then nfc.stop() show_results() end
 
     elseif state == "msg_home" then
-        if key == BACKSPACE then ctx.home() end
+        if key == BACKSPACE then close_keys() ctx.home() end
 
     elseif state == "msg_home_retry" then
         if key == ENTER then finding_for_dump()
-        elseif key == BACKSPACE then ctx.home() end
+        elseif key == BACKSPACE then close_keys() ctx.home() end
 
     elseif state == "dumping" then
         if key == BACKSPACE then

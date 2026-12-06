@@ -5,6 +5,9 @@
 -- first. Every block that verifies successfully (default key included) feeds the key for its
 -- sector back into the shared key map.
 --
+-- The key file is streamed while cracking (see keycrack.lua), not loaded, so a list of any size
+-- works in the same RAM. When the crack is over, or the screen is left, the stream is closed.
+--
 -- Safe by design: protected blocks (block 0, MIFARE sector trailers, NTAG config/lock pages)
 -- are SKIPPED, and every other block is read back and verified after writing. A full dump can
 -- therefore be written back without touching keys, access bits or lock bytes.
@@ -24,7 +27,7 @@ local layout, key_map, opts = nil, nil, nil
 local nblocks, idx, written, skipped, failed, fails = 0, 0, 0, 0, 0, 0
 local find_started = 0
 local bar
-local cracklib, keys_for_crack, cracker = nil, nil, nil
+local cracklib, keys_src, cracker = nil, nil, nil
 
 local function parse_uint(s)
     if s:match("^%d+$") then return tonumber(s) end
@@ -34,6 +37,11 @@ end
 local function ensure_cracklib()
     if not cracklib then cracklib = ctx.load_lib("keycrack.lua") end
     return cracklib
+end
+
+local function close_keys()
+    if keys_src then keys_src:close() end
+    keys_src = nil
 end
 
 local function access_for_block(block)
@@ -155,7 +163,7 @@ local function show_keychoice()
         card.type .. " needs a key.",
         "No keys known yet for this card.",
         "",
-        "ENTER = brute-force a .keys file",
+        "ENTER = brute-force a .bin key file",
         "BACKSPACE = use one key for the card",
     })
 end
@@ -164,14 +172,16 @@ local function start_pick_keys()
     state = "pickkeys"
     gfx.clearScreen()
     gfx.drawText("Write Card", 10, 24, 2, ctx.theme.accent)
-    gfx.drawText("Pick a .keys file (SD card)", 10, 42, 1, ctx.theme.dim)
-    gfx.fileBrowserStart("/", false, ".keys")
+    gfx.drawText("Pick a .bin key file (SD card)", 10, 42, 1, ctx.theme.dim)
+    gfx.fileBrowserStart("/", false, ".bin")
     gfx.fileBrowserDraw()
 end
 
 local function begin_cracking()
     local cl = ensure_cracklib()
-    cracker = cl.new(ctx, card, keys_for_crack, ctx.keymap.snapshot(card.uid))
+    keys_src:reset()
+    cracker = cl.new(ctx, card, cl.chain(cl.list_source(cl.PRIORITY_KEYS), keys_src),
+        ctx.keymap.snapshot(card.uid))
     state = "cracking"
     gfx.clearScreen()
     gfx.drawText(card.type, 6, 24, 2, ctx.theme.accent)
@@ -180,16 +190,19 @@ local function begin_cracking()
     bar.reset()
 end
 
+-- Opens the key file as a stream and validates its size before any card work: a .bin that isn't
+-- a whole number of 12-byte records misaligns every key after the break.
 local function load_keys_and_crack(path)
     local cl = ensure_cracklib()
-    local list, info = cl.parse_keys_file(path)
-    if not list or #list == 0 then
+    close_keys()
+    local src, err = cl.open_bin(path)
+    if not src then
         show_keychoice()
-        ctx.text_screen("Write Card", { "Couldn't use that file:", tostring(not list and info or "no valid keys"), "", "BACKSPACE = back" }, ctx.theme.bad)
+        ctx.text_screen("Write Card", { "Can't use that file:", tostring(err), "", "BACKSPACE = back" }, ctx.theme.bad)
         state = "keychoice_msg"
         return
     end
-    keys_for_crack = list
+    keys_src = src
     begin_cracking()
 end
 
@@ -300,6 +313,10 @@ function M.open(c)
     show_browse()
 end
 
+function M.close()
+    close_keys()
+end
+
 function M.update()
     if state == "finding" then
         local c2, err = nfc.scan(150)
@@ -319,8 +336,10 @@ function M.update()
             ctx.keymap.note(card.uid, sidx, key)
         end)
         if status == "done" then
+            close_keys()
             use_key_map_now()
         elseif status == "removed" then
+            close_keys()
             nfc.stop()
             abort("Card removed while finding keys")
         else
@@ -343,6 +362,7 @@ function M.on_key(key)
         elseif key == BACKSPACE then
             -- Assumes BACKSPACE is otherwise unused by the browser (only ENTER is documented);
             -- if it turns out to double as "go up a folder" on your build, drop this branch.
+            close_keys()
             ctx.home()
         end
 
@@ -379,17 +399,19 @@ function M.on_key(key)
         local r = gfx.fileBrowserHandleKey(key)
         gfx.clearScreen()
         gfx.drawText("Write Card", 10, 24, 2, ctx.theme.accent)
-        gfx.drawText("Pick a .keys file (SD card)", 10, 42, 1, ctx.theme.dim)
+        gfx.drawText("Pick a .bin key file (SD card)", 10, 42, 1, ctx.theme.dim)
         gfx.fileBrowserDraw()
         if r == 1 then
             load_keys_and_crack(gfx.fileBrowserGetSelectedPath())
         elseif key == BACKSPACE then
+            close_keys()
             show_keychoice()
         end
 
     elseif state == "cracking" then
         if key == BACKSPACE then
             nfc.stop()
+            close_keys()
             local known = ctx.keymap.snapshot(card.uid)
             if known and next(known) then
                 use_key_map_now()
