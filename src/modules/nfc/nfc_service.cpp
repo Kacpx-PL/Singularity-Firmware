@@ -1,5 +1,6 @@
 #include "nfc_service.h"
 #include "../spi_bus/spi_bus.h"
+#include "../../core/pins.h"
 
 #include <Arduino.h>
 #include <SPI.h>
@@ -7,6 +8,7 @@
 #include <M5UnitUnified.h>
 #include <M5UnitUnifiedNFC.h>
 #include <wiring/m5_unit_unified_wiring.hpp>
+#include <driver/gpio.h>
 
 #include <cstdio>
 #include <cstring>
@@ -23,8 +25,10 @@ enum class State : uint8_t { Idle, Ready, Failed };
 State g_state = State::Idle;
 bool g_field_on = false;
 
-// Created on first use and then kept for good: the library hands `this` to its IRQ handler and
-// the unit registry, so tearing them down is not worth the risk. About a few KB of heap.
+// Normally created on first use and then kept forever: the library hands `this` to its IRQ
+// handler and the unit registry, so tearing them down casually isn't worth the risk. The one
+// deliberate exception is nfc_service_emulate_stop(), which does tear them down - see its comment
+// for why, and note it specifically removes the IRQ handler first to make that safe.
 m5::unit::UnitUnified* g_units = nullptr;
 m5::unit::CapCC1101NFC* g_unit = nullptr;
 m5::nfc::NFCLayerA* g_nfc_a = nullptr;
@@ -557,31 +561,44 @@ void nfc_service_emulate_stop() {
 
     if (g_emu_a) g_emu_a->end();
 
-    // See the matching comment in nfc_service_emulate_start(): configureNFCMode() refuses to run
-    // at all while tx_en is still set ("Already tx_en"), so this has to happen first.
-    g_unit->disableField();
+    // A straight mode-switch back (disableField() + configureNFCMode()) leaves reception
+    // unreliable afterward - weak or corrupted anticollision, sometimes no response at all - even
+    // though the switch itself reports success. Neither configureNFCMode() nor
+    // configureEmulationMode() redo the one-time antenna tuning / field-detector threshold /
+    // oscillator-regulator calibration that begin() only ever does once; configure_nfc_a() resets
+    // receiver gain on its own, but nothing redoes the rest, and a round trip through target mode
+    // seems to leave it degraded in a way that alone doesn't fix. So instead of patching the
+    // switch, this throws the whole chip away and lets the next operation rebuild it completely
+    // from scratch via ensure_init() - the exact same path, and the exact same calibration, a cold
+    // boot uses, which has reliably worked in every test so far.
+    //
+    // gpio_isr_handler_remove() first: begin() (run again inside ensure_init() below) calls
+    // gpio_isr_handler_add() for the same IRQ pin, which fails if a handler from the object about
+    // to be deleted is still registered for it - and that object's IRQ callback must never fire
+    // after it's gone.
+    gpio_isr_handler_remove(static_cast<gpio_num_t>(SG_PIN_NFC_IRQ));
 
-    auto cfg = g_unit->config();
-    cfg.emulation = false;
-    g_unit->config(cfg);
-    bool mode_ok = g_unit->configureNFCMode(m5::nfc::NFC::A);
-    Serial.printf("[NFC-EMU] stop: configureNFCMode -> %s\n", mode_ok ? "ok" : "FAILED");
+    delete g_emu_a;
+    g_emu_a = nullptr;
+    delete g_nfc_a;
+    g_nfc_a = nullptr;
+    delete g_unit;
+    g_unit = nullptr;
+    delete g_units;
+    g_units = nullptr;
 
+    g_state = State::Idle;   // ensure_init() below rebuilds everything from scratch
     g_emulating = false;
     g_emu_mem.clear();
     g_emu_mem.shrink_to_fit();
-
-    // Reader state was left behind when emulation started: force a fresh scan next time. Field:
-    // despite configure_nfc_a() (run by configureNFCMode() above) reporting success, don't trust it
-    // to have actually energized the antenna. Its last step, nfc_initial_field_on(), issues
-    // CMD_NFC_INITIAL_FIELD_ON - a chip command with its own built-in RF collision-avoidance check
-    // (don't drive a field if one looks already present) - and never checks that command's result
-    // before blindly reporting success. If the external field detector has any lingering state from
-    // just having been a passive target, that collision check can silently refuse to really turn the
-    // field on, while everything above still says "ok". Forcing g_field_on false here means the next
-    // scan() calls the simpler enableField() (no collision-avoidance gating, just a direct bit-set)
-    // instead of trusting that the field is already properly up.
     g_have_last = false;
     g_active = false;
+    g_auth.valid = false;
+    g_auth_fail.valid = false;
     g_field_on = false;
+
+    const char* err = nullptr;
+    bool ok = ensure_init(&err);
+    Serial.printf("[NFC-EMU] stop: full reinit -> %s%s%s\n", ok ? "ok" : "FAILED",
+                 (!ok && err) ? ": " : "", (!ok && err) ? err : "");
 }
