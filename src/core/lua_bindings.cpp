@@ -15,6 +15,7 @@
 #include "../modules/i2c/i2c_service.h"
 #include "../modules/sound/sound_service.h"
 #include "../modules/ntp/ntp_service.h"
+#include "../modules/nfc/nfc_service.h"
 
 extern "C" {
     #include "lua.h"
@@ -759,7 +760,8 @@ static int l_draw_circle_full(lua_State* L) {
 static int l_file_browser_start(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     bool folder_select_mode = lua_toboolean(L, 2);
-    file_browser_start(path ,folder_select_mode);
+    const char* ext = luaL_optstring(L, 3, ".ir"); // optional: file extension to list
+    file_browser_start(path, folder_select_mode, ext);
     return 0;
 }
 static int l_file_browser_draw(lua_State* L) {
@@ -962,6 +964,279 @@ static int l_json_parse(lua_State* L) {
     lua_push_json_value(L, doc.as<JsonVariantConst>());
     return 1;
 }
+
+// -----NFC Bindings (CC1101 + NFC cap)-------
+// Plain structs only: luaL_error longjmps and would skip C++ destructors.
+
+// nfc.available() -> true if the CC1101 + NFC cap was found at boot
+static int l_nfc_available(lua_State* L) {
+    lua_pushboolean(L, nfc_service_available());
+    return 1;
+}
+
+// nfc.scan([timeout_ms]) -> card table | nil | nil, error
+// One polling round (default 60 ms, 10..1000, blocks for that long when no card is there).
+// Call it from update(). The first call also starts the NFC chip and turns the RF field on.
+//   card = { tech="A", type="NTAG 215", uid="04:A2:B3:C4", uid_len=4, atqa=68, sak=0,
+//            user_size=504, total_size=540, iso14443_4=false, identified=true }
+// nil with no second value means "no card"; nil + message means NFC is unavailable or failed.
+static int l_nfc_scan(lua_State* L) {
+    lua_Integer timeout = luaL_optinteger(L, 1, 60);
+    if (timeout < 10) timeout = 10;
+    if (timeout > 1000) timeout = 1000;
+
+    NfcCardInfo card = {};
+    const char* err = nullptr;
+    NfcScanStatus status = nfc_service_scan(card, (uint32_t)timeout, &err);
+    lua_core_watchdog_kick(); // time spent polling doesn't count against the script
+
+    if (status == NFC_SCAN_ERROR) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "NFC error");
+        return 2;
+    }
+    if (status == NFC_SCAN_NONE) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    lua_createtable(L, 0, 9);
+    lua_pushstring(L, card.tech);
+    lua_setfield(L, -2, "tech");
+    lua_pushstring(L, card.type);
+    lua_setfield(L, -2, "type");
+    lua_pushstring(L, card.uid);
+    lua_setfield(L, -2, "uid");
+    set_int_field(L, "uid_len", card.uid_len);
+    set_int_field(L, "atqa", card.atqa);
+    set_int_field(L, "sak", card.sak);
+    set_int_field(L, "user_size", card.user_size);
+    set_int_field(L, "total_size", card.total_size);
+    lua_pushboolean(L, card.iso14443_4);
+    lua_setfield(L, -2, "iso14443_4");
+    lua_pushboolean(L, card.identified);
+    lua_setfield(L, -2, "identified");
+    lua_pushboolean(L, card.readable);
+    lua_setfield(L, -2, "readable");
+    lua_pushboolean(L, card.needs_key);
+    lua_setfield(L, -2, "needs_key");
+    set_int_field(L, "unit", card.unit);
+    set_int_field(L, "blocks", card.blocks);
+    set_int_field(L, "first_user", card.first_user);
+    set_int_field(L, "last_user", card.last_user);
+    return 1;
+}
+
+// nfc.stop() -> RF field off. Also done automatically when the app closes.
+static int l_nfc_stop(lua_State* L) {
+    nfc_service_stop();
+    return 0;
+}
+
+// Parses the optional access table at `idx`: { key = "FFFFFFFFFFFF", keyType = "A"|"B", force = true }
+// Only POD locals here: luaL_error longjmps and would skip C++ destructors.
+static int nfc_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void nfc_parse_access(lua_State* L, int idx, NfcAccess& acc) {
+    memset(&acc, 0, sizeof(acc));
+    if (lua_isnoneornil(L, idx)) return;
+    luaL_checktype(L, idx, LUA_TTABLE);
+
+    lua_getfield(L, idx, "key");
+    if (!lua_isnil(L, -1)) {
+        size_t len = 0;
+        const char* s = luaL_checklstring(L, -1, &len);
+        if (len != 12) luaL_argerror(L, idx, "key must be 12 hex digits");
+        for (int i = 0; i < 6; i++) {
+            int hi = nfc_hex_nibble(s[2 * i]);
+            int lo = nfc_hex_nibble(s[2 * i + 1]);
+            if (hi < 0 || lo < 0) luaL_argerror(L, idx, "key must be 12 hex digits");
+            acc.key[i] = (uint8_t)((hi << 4) | lo);
+        }
+        acc.has_key = true;
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, idx, "keyType");
+    if (!lua_isnil(L, -1)) {
+        const char* t = luaL_checkstring(L, -1);
+        acc.key_b = (t[0] == 'B' || t[0] == 'b');
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, idx, "force");
+    acc.force = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+}
+
+// nfc.read(block [, access]) -> string | nil, error
+// Reads one block of the card found by the last nfc.scan(): 16 bytes (MIFARE Classic) or 4 bytes
+// (one Ultralight/NTAG page), as a binary string. Classic needs a key per sector:
+//   access = { key = "FFFFFFFFFFFF" (default), keyType = "A" | "B" }
+static int l_nfc_read(lua_State* L) {
+    lua_Integer block = luaL_checkinteger(L, 1);
+    if (block < 0 || block > 255) return luaL_argerror(L, 1, "block must be 0..255");
+
+    NfcAccess acc;
+    nfc_parse_access(L, 2, acc);
+
+    uint8_t data[16] = {};
+    uint8_t len = 0;
+    const char* err = nullptr;
+    bool ok = nfc_service_read_block((uint16_t)block, acc, data, &len, &err);
+    lua_core_watchdog_kick();
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "read failed");
+        return 2;
+    }
+    lua_pushlstring(L, (const char*)data, len);
+    return 1;
+}
+
+// nfc.write(block, data [, access]) -> true | nil, error
+// Writes exactly one block (16 bytes) / page (4 bytes). Protected blocks (block 0, MIFARE sector
+// trailers, NTAG config/lock pages) are refused, and the data is read back and verified, unless
+// access.force = true. A forced write to a trailer or lock page can make a card unusable.
+static int l_nfc_write(lua_State* L) {
+    lua_Integer block = luaL_checkinteger(L, 1);
+    if (block < 0 || block > 255) return luaL_argerror(L, 1, "block must be 0..255");
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 2, &len);
+    if (len != 4 && len != 16) return luaL_argerror(L, 2, "data must be 4 or 16 bytes");
+
+    NfcAccess acc;
+    nfc_parse_access(L, 3, acc);
+
+    const char* err = nullptr;
+    bool ok = nfc_service_write_block((uint16_t)block, (const uint8_t*)data, (uint8_t)len, acc, &err);
+    lua_core_watchdog_kick();
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "write failed");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// ---- NFC emulation (NTAG 2xx / MIFARE Ultralight only - see nfc_service.h) ----
+
+// nfc.emulateMemSize(type) -> integer | nil
+// How many bytes of memory nfc.emulateStart() needs for this type, or nil if the type can't be
+// emulated (only "MIFARE Ultralight" and the NTAG 2xx family can - not MIFARE Classic).
+static int l_nfc_emulate_mem_size(lua_State* L) {
+    const char* type = luaL_checkstring(L, 1);
+    uint32_t size = nfc_service_emulate_memory_size(type);
+    if (size == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)size);
+    return 1;
+}
+
+// Parses a UID string, with or without ":" separators (the same format nfc.scan()'s card.uid
+// uses), into bytes. Returns the byte count (4 or 7), or 0 if it isn't a valid UID of one of
+// those lengths.
+static uint8_t nfc_parse_uid(const char* s, uint8_t* out) {
+    uint8_t n = 0;
+    while (*s && n < 10) {
+        if (*s == ':') { s++; continue; }
+        int hi = nfc_hex_nibble(s[0]);
+        int lo = (s[0] && s[1]) ? nfc_hex_nibble(s[1]) : -1;
+        if (hi < 0 || lo < 0) return 0;
+        out[n++] = (uint8_t)((hi << 4) | lo);
+        s += 2;
+    }
+    if (*s) return 0;   // leftover input (odd-length hex, or too many bytes)
+    return n;
+}
+
+// nfc.emulateStart(type, uid, data) -> true | nil, error
+// Starts emulating a tag. `type` is one of the strings nfc.scan() returns ("NTAG 213",
+// "MIFARE Ultralight", ...) - only NTAG 2xx and "MIFARE Ultralight" can be emulated, not MIFARE
+// Classic or anything else. `uid` is 4 or 7 bytes of hex, with or without ":" (e.g. straight from
+// a previous card.uid). `data` is the tag's starting memory as a binary string (e.g. read with
+// storage_read_bytes from a dump); it is copied, so it may be shorter than
+// nfc.emulateMemSize(type) (the rest reads back as zero) but not longer.
+// The chip can only be a reader or a tag at a time: this ends any nfc.scan() session, and
+// nfc.emulateStop() (or the app closing) ends emulation and switches back to reader mode.
+static int l_nfc_emulate_start(lua_State* L) {
+    const char* type = luaL_checkstring(L, 1);
+    const char* uid_str = luaL_checkstring(L, 2);
+    size_t data_len = 0;
+    const char* data = luaL_checklstring(L, 3, &data_len);
+
+    uint8_t uid[10] = {};
+    uint8_t uid_len = nfc_parse_uid(uid_str, uid);
+    if (uid_len != 4 && uid_len != 7) {
+        return luaL_argerror(L, 2, "uid must be 4 or 7 bytes of hex, e.g. \"04A1B2C3\" or \"04:A1:B2:C3\"");
+    }
+
+    const char* err = nullptr;
+    bool ok = nfc_service_emulate_start(type, uid, uid_len, (const uint8_t*)data, (uint32_t)data_len, &err);
+    lua_core_watchdog_kick();
+
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "failed to start emulation");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// nfc.emulateUpdate() - no longer needed for normal use: the firmware's own main loop now
+// drives this automatically (a reader's activation cycle can finish in single-digit
+// milliseconds, too tight for an app's own update() cadence to catch reliably). Kept callable
+// for manual testing; calling it is harmless, just a redundant extra poll.
+static int l_nfc_emulate_update(lua_State* L) {
+    nfc_service_emulate_update();
+    return 0;
+}
+
+// nfc.emulateActive() -> true while a tag is being emulated
+static int l_nfc_emulate_active(lua_State* L) {
+    lua_pushboolean(L, nfc_service_emulate_active());
+    return 1;
+}
+
+// nfc.emulateState() -> "off"|"idle"|"ready"|"active"|"halt" while emulating, "" otherwise.
+// idle/ready/active/halt all mean a reader is there right now; "off" means still waiting for one.
+static int l_nfc_emulate_state(lua_State* L) {
+    lua_pushstring(L, nfc_service_emulate_state());
+    return 1;
+}
+
+// nfc.emulateStop() - ends emulation and switches the chip back to reader mode. Also done
+// automatically when the app closes. Safe to call at any time.
+static int l_nfc_emulate_stop(lua_State* L) {
+    nfc_service_emulate_stop();
+    return 0;
+}
+
+static const luaL_Reg nfc_lib[] = {
+    {"available", l_nfc_available},
+    {"scan", l_nfc_scan},
+    {"read", l_nfc_read},
+    {"write", l_nfc_write},
+    {"stop", l_nfc_stop},
+    {"emulateMemSize", l_nfc_emulate_mem_size},
+    {"emulateStart", l_nfc_emulate_start},
+    {"emulateUpdate", l_nfc_emulate_update},
+    {"emulateActive", l_nfc_emulate_active},
+    {"emulateState", l_nfc_emulate_state},
+    {"emulateStop", l_nfc_emulate_stop},
+    {NULL, NULL}
+};
 
 static const luaL_Reg cnfig_lib[] = {
     {"setThemeColor", l_config_set_theme_color},
@@ -1173,6 +1448,11 @@ void register_i2c_bindings(lua_State* L) {
 void register_sound_bindings(lua_State* L) {
     luaL_newlib(L, snd_lib);
     lua_setglobal(L, "snd");
+}
+
+void register_nfc_bindings(lua_State* L) {
+    luaL_newlib(L, nfc_lib);
+    lua_setglobal(L, "nfc");
 }
 
 void registergfx_bindings(lua_State* L) {

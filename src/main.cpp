@@ -14,6 +14,7 @@
 #include "modules/espnow/espnow_service.h"
 #include "modules/sound/sound_service.h"
 #include "modules/spi_bus/spi_bus.h"
+#include "modules/nfc/nfc_service.h"
 
 // Loads /singularity/system/wifi_networks.lua.
 // - The buffer is sized to the file (a fixed 1 KB buffer used to truncate files with
@@ -106,6 +107,23 @@ void setup() {
 
 void loop() {
     M5Cardputer.update();
+
+    // NFC emulation needs polling far tighter than one call per loop iteration can guarantee (a
+    // reader's Ready->Active->Halt cycle can complete in single-digit milliseconds, and
+    // M5Cardputer.update()/input_read()/menu_update() below easily take 20-30ms on their own) -
+    // but doing it from a separate task turned out to be its own can of worms (two tasks writing
+    // to Serial at once, a stop handshake that could hang), so instead this bursts several tight
+    // calls in a row, still from this one thread, before falling through to the rest of the loop.
+    // It won't catch every single activation window, but a reader retries for as long as it's
+    // held near the field, so it only needs to land in one of these bursts to get through.
+    if (nfc_service_emulate_active()) {
+        uint32_t burst_start = millis();
+        while (millis() - burst_start < 15) {
+            nfc_service_emulate_update();
+            delay(1);
+        }
+    }
+
     char key = input_read();
     menu_update(key);
 }

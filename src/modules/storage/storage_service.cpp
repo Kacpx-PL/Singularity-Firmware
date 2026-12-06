@@ -191,6 +191,51 @@ std::vector<DirEntry> storage_list_dir_entries(const char* dir) {
     return results;
 }
 
+bool storage_write_bytes(const char* path, const uint8_t* data, size_t len, bool append) {
+    SpiBusGuard bus;   // whole write under one lock, like storage_write()
+    std::string pathStr(path);
+    size_t lastSlash = pathStr.find_last_of('/');
+    if (lastSlash != std::string::npos && lastSlash > 0) {
+        std::string dir = pathStr.substr(0, lastSlash);
+        if (!storage_ensure_dir(dir.c_str())) {
+            Serial.printf("[STORAGE] Failed to ensure directory for: %s\n", path);
+            return false;
+        }
+    }
+
+    File f = SD.open(path, append ? FILE_APPEND : FILE_WRITE);
+    if (!f) {
+        Serial.printf("[STORAGE] Failed to open file for writing: %s\n", path);
+        return false;
+    }
+
+    size_t written = len ? f.write(data, len) : 0;
+    f.close();
+
+    if (written != len) {
+        Serial.printf("[STORAGE] Write incomplete for %s (wrote %zu/%zu bytes)\n", path, written, len);
+        return false;
+    }
+    return true;
+}
+
+long storage_read_bytes(const char* path, size_t offset, uint8_t* buf, size_t len) {
+    SpiBusGuard bus;
+    File f = SD.open(path, FILE_READ);
+    if (!f) return -1;
+    if (f.isDirectory()) {
+        f.close();
+        return -1;
+    }
+    if (offset > 0 && !f.seek(offset)) {   // offset past the end: nothing to read
+        f.close();
+        return 0;
+    }
+    size_t n = f.read(buf, len);
+    f.close();
+    return (long)n;
+}
+
 size_t storage_get_file_size(const char* path) {
     SpiBusGuard bus;
     File f = SD.open(path, FILE_READ);

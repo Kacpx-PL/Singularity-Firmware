@@ -51,3 +51,4 @@ more will be added as updates come
 | `icon_file` | Generic file (default fallback) |
 | `icon_bluetooth` | Bluetooth |
 | `icon_tool` | Tools / utility |
+| `icon_module` | Expansion module / cap |

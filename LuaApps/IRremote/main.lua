@@ -59,7 +59,7 @@ function on_key(key)
 
         if result == 1 then
             local path = gfx.fileBrowserGetSelectedPath()
-            local content = storage_read(path)
+            local content = storage.read(path)
 
             if content == nil then
                 gfx.clearScreen()

@@ -23,22 +23,22 @@ say("appDir:", GREY)
 say(dir, WHITE)
 
 -- launch counter (nil on the very first launch)
-local launches = tonumber(storage_read(dir .. "/count.txt") or "0") or 0
+local launches = tonumber(storage.read(dir .. "/count.txt") or "0") or 0
 launches = launches + 1
-local ok_count = storage_write(dir .. "/count.txt", tostring(launches))
+local ok_count = storage.write(dir .. "/count.txt", tostring(launches))
 
 -- the hello world file
-local ok_hello = storage_write(dir .. "/hello.txt", "Hello World!\nlaunch #" .. launches)
+local ok_hello = storage.write(dir .. "/hello.txt", "Hello World!\nlaunch #" .. launches)
 
 -- a path whose folder doesn't exist yet: should be created automatically
-local ok_nested = storage_write(dir .. "/sub/nested.txt", "nested ok")
+local ok_nested = storage.write(dir .. "/sub/nested.txt", "nested ok")
 
 say("")
 say("count.txt:       " .. (ok_count and "written" or "FAILED"), ok_count and GREEN or RED)
 say("hello.txt:       " .. (ok_hello and "written" or "FAILED"), ok_hello and GREEN or RED)
 say("sub/nested.txt:  " .. (ok_nested and "written" or "FAILED"), ok_nested and GREEN or RED)
 
-local back = storage_read(dir .. "/hello.txt")
+local back = storage.read(dir .. "/hello.txt")
 say("")
 if back then
     say("read back: " .. back:gsub("\n", " | "), GREEN)

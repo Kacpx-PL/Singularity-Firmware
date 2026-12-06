@@ -17,12 +17,19 @@ static std::vector<Entry> entries;
 static int selected = 0;
 static int scroll_offset = 0;
 static bool folder_mode = false;
+static std::string file_extension = ".ir"; // only files with this extension are listed ("" = all files)
 
 #define BROWSER_VISIBLE_COUNT 8
 
 static std::string full_path() {
     if (current_rel_path.empty()) return root;
     return root + "/" + current_rel_path;
+}
+
+static bool has_wanted_extension(const std::string& name) {
+    if (file_extension.empty()) return true;
+    return name.size() >= file_extension.size() &&
+           name.compare(name.size() - file_extension.size(), file_extension.size(), file_extension) == 0;
 }
 
 static void refresh_entries() {
@@ -43,14 +50,15 @@ static void refresh_entries() {
     auto raw_entries = storage_list_dir_entries(path.c_str());
     for (auto& e : raw_entries) {
         if (folder_mode && !e.is_dir) continue; // skip files entirely in folder-select mode
-        if (!folder_mode && !e.is_dir && e.name.size() > 3 &&
-            e.name.compare(e.name.size() - 3, 3, ".ir") != 0) continue; // keep only .ir files when browsing files
+        if (!folder_mode && !e.is_dir &&
+            !has_wanted_extension(e.name)) continue; // keep only files with the wanted extension when browsing files
         entries.push_back({e.name, e.is_dir});
     }
 }
 
 
-void file_browser_start(const char* root_path, bool folder_select_mode) {
+void file_browser_start(const char* root_path, bool folder_select_mode, const char* extension) {
+    file_extension = extension ? extension : ".ir";
     root = root_path;
     current_rel_path = "";
     folder_mode = folder_select_mode;

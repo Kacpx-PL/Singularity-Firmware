@@ -69,7 +69,7 @@ local function save_ir_file()
             end
         end
     end
-    storage_write(target_path, content)
+    storage.write(target_path, content)
 end
 
 function on_key(key)
@@ -98,7 +98,7 @@ function on_key(key)
 
         if result == 1 then
             target_path = gfx.fileBrowserGetSelectedPath()
-            local content = storage_read(target_path)
+            local content = storage.read(target_path)
             captured_signals = content and parse_ir_file(content) or {}
             if #captured_signals > 0 then
                 locked_protocol = captured_signals[1].protocol
