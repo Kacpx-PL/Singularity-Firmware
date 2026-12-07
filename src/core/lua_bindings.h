@@ -15,6 +15,7 @@ void register_http_bindings(lua_State* L);
 void register_i2c_bindings(lua_State* L);
 void register_sound_bindings(lua_State* L);
 void register_nfc_bindings(lua_State* L);
+void register_usb_bindings(lua_State* L); // in lua_bindings_usb.cpp
 void registergfx_bindings(lua_State* L);
 
 void register_storage_bindings(lua_State* L); // in lua_core.cpp

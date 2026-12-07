@@ -15,6 +15,7 @@
 #include "modules/sound/sound_service.h"
 #include "modules/spi_bus/spi_bus.h"
 #include "modules/nfc/nfc_service.h"
+#include "modules/usb/usb_service.h"
 
 // Loads /singularity/system/wifi_networks.lua.
 // - The buffer is sized to the file (a fixed 1 KB buffer used to truncate files with
@@ -126,4 +127,7 @@ void loop() {
 
     char key = input_read();
     menu_update(key);
+
+    // Send whatever HID reports the running app queued this frame (no-op unless usb.begin() was called).
+    usb_service_update();
 }

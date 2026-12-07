@@ -345,6 +345,49 @@ i2c.close()                         -- optional, it also happens automatically w
 - While I2C is open, `gpio.read/write` on pins 1 and 2 raise an error.
 - Calling `i2c.write/read/writeRead/scan` before `i2c.begin()` raises an error.
 
+### USB (HID keyboard / mouse / media keys)
+
+The Cardputer can act as a USB keyboard, mouse and media-key device for a PC, phone or tablet. Nothing USB-related runs until an app calls `usb.begin()`.
+
+**`usb.begin()` re-enumerates the device and the USB serial console goes away until the next reboot** (the same way leaving USB storage mode does). `sys.serialPrint` output is dropped after that. Flash with the G0 button held if auto-reset into the bootloader stops working.
+
+Nothing blocks: every call queues HID reports and returns, and the firmware sends them in the background as the host polls. When the app closes, unsent reports are dropped and every key/button is released.
+
+```lua
+usb.begin()                     -- start HID (true on success, safe to call again)
+usb.started()                   -- begin() was called since boot
+usb.connected()                 -- a host has enumerated us and is awake: wait for this before typing
+
+-- Keyboard. `key` is the integer from on_key(), or a name string.
+usb.kbdWrite("Hello\n")         -- type UTF-8 text (\n = Enter, \t = Tab); true if all of it was queued
+usb.kbdTap("enter")             -- press + release
+usb.kbdPress("ctrl")            -- hold (up to 6 keys + modifiers)
+usb.kbdTap('c')
+usb.kbdRelease("ctrl")
+usb.kbdReleaseAll()
+usb.kbdPending()                -- reports still waiting to be sent (0 = idle)
+usb.kbdLeds()                   -- host LED state: { num = bool, caps = bool, scroll = bool }
+
+usb.setLayout("pl")             -- layout the HOST uses for kbdWrite: "us" (default) or "pl"
+usb.getLayout()
+
+-- Media / system keys
+usb.consumer("volup")           -- volup voldown mute playpause next prev stop eject brightup
+                                -- brightdown home back search calculator mail browser, or a raw usage number
+
+-- Mouse
+usb.mouseMove(dx, dy, wheel)    -- relative, each clamped to -127..127 per call (wheel optional)
+usb.mouseClick("left")          -- left right middle back forward
+usb.mousePress("left")
+usb.mouseRelease("left")
+```
+
+Key names: `enter esc tab backspace delete space up down left right home end pageup pagedown insert capslock printscreen pause menu f1`..`f24`, and the modifiers `ctrl shift alt altgr gui` (plus `l`/`r` prefixed variants such as `rctrl`).
+
+All the calls that send something return `false` (and queue nothing) when no host is connected or the queue is full (about 250 typed characters at once). Check `usb.connected()` first and `usb.kbdPending()` before queueing a long text.
+
+The keyboard sends key *positions*, so the host's layout decides what appears. `usb.kbdWrite` assumes a US layout, or Polish (Programmer's) after `usb.setLayout("pl")`, which adds `ą ć ę ł ń ó ś ź ż` as AltGr combos. Characters the layout can't type are skipped. If the host has Caps Lock on, letters come out inverted.
+
 ### UI widgets
 
 **Scrolling list:**
