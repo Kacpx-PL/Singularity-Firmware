@@ -1,19 +1,23 @@
 -- Ensure default config file exists
 local CONFIG_PATH = "/singularity/system/config.lua"
 if not storage.exists(CONFIG_PATH) then
-    local default_config = "return {\n    theme_color = 2016,\n    boot_delay_ms = 3000,\n    volume = 5,\n    timezone = \"UTC0\",\n}\n"
+    local default_config = "return {\n    theme_color = 2016,\n    boot_delay_ms = 3000,\n    volume = 5,\n    sleep_minutes = 5,\n    app_sleep_minutes = 30,\n    timezone = \"UTC0\",\n}\n"
     storage.write(CONFIG_PATH, default_config)
 end
 
 local mode = "list"
 local SG_BOOT_DELAY_MIN = 1000  --setting this below 1000 will not change anything.
 local SG_BOOT_DELAY_MAX = 10000 --setting this above 10000 will not change anything.
+local SG_SLEEP_MAX = 1440       --minutes (24 h); 0 turns auto sleep off.
+local sleep_kind = "menu"       -- which timeout the sleep editor is changing: "menu" or "app"
 
 function refresh_list()
     gfx.listClr()
     gfx.listAddItem("Set Theme Color (hex)")
     gfx.listAddItem("Set Boot Time (ms)")
     gfx.listAddItem("Set Timezone")
+    gfx.listAddItem("Set Auto Sleep (min)")
+    gfx.listAddItem("Set App Sleep (min)")
 end
 
 gfx.clearScreen()
@@ -103,6 +107,53 @@ function on_key(key)
         elseif result == 2 then
             mode = "tz_list"
             show_tz_list()
+
+        elseif result == 3 or result == 4 then
+            mode = "set_sleep"
+            sleep_kind = (result == 3) and "menu" or "app"
+            local now = (sleep_kind == "menu") and cnfig.getSleepTimeout() or cnfig.getAppSleepTimeout()
+            gfx.clearScreen()
+            gfx.drawText("Now: " .. (now == 0 and "off" or (now .. " min")), 10, 30, 1)
+            gfx.textInputStart((sleep_kind == "menu") and "Menu sleep min (0=off):" or "App sleep min (0=off):", false)
+            gfx.textInputDraw()
+        end
+
+    elseif mode == "set_sleep" then
+        local r = gfx.textInputHandleKey(key)
+
+        if r == 2 then
+            -- cancelled (backspace on empty)
+            mode = "list"
+            gfx.clearScreen()
+            gfx.drawText("System Settings", 10, 40, 2)
+            refresh_list()
+            gfx.listDraw()
+        else
+            gfx.textInputDraw()
+            if r == 1 then
+                local raw_value = tonumber(gfx.textInputGetVal())
+
+                gfx.clearScreen()
+                if raw_value == nil then
+                    gfx.drawText("Invalid number!", 10, 40, 1)
+                else
+                    local minutes = math.floor(math.clamp(raw_value, 0, SG_SLEEP_MAX))
+                    if sleep_kind == "menu" then
+                        cnfig.setSleepTimeout(minutes)
+                    else
+                        cnfig.setAppSleepTimeout(minutes)
+                    end
+                    local label = (sleep_kind == "menu") and "Auto sleep" or "App sleep"
+                    if minutes == 0 then
+                        gfx.drawText(label .. " off", 10, 30, 2)
+                    else
+                        gfx.drawText(label .. " updated!", 10, 30, 2)
+                        gfx.drawText("After: " .. minutes .. " min idle", 10, 55, 1)
+                    end
+                end
+
+                mode = "list"
+            end
         end
 
     elseif mode == "gfx.setColor" then

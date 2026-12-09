@@ -10,6 +10,7 @@
 #include "modules/wifi/wifi.h"
 #include "core/paths.h"
 #include "core/config.h"
+#include "core/power.h"
 #include "modules/ir/ir_service.h"
 #include "modules/espnow/espnow_service.h"
 #include "modules/sound/sound_service.h"
@@ -91,6 +92,8 @@ void setup() {
 
     config_load();
 
+    power_init();   // starts the idle timer for auto-sleep (needs the loaded sleep_minutes)
+
     sound_init();   // apply the saved global volume to the speaker
 
     ir_init();
@@ -130,4 +133,7 @@ void loop() {
 
     // Send whatever HID reports the running app queued this frame (no-op unless usb.begin() was called).
     usb_service_update();
+
+    // Runs a sleep requested by an app (sys.sleep) and the idle auto-sleep. Blocks while asleep.
+    power_tick();
 }

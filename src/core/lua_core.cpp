@@ -1,5 +1,6 @@
 #include "lua_core.h"
 #include "lua_bindings.h"
+#include "power.h"
 #include "../modules/ble/ble_service.h"
 #include "../modules/wifi/wifi.h"
 #include "../modules/http/http_service.h"
@@ -257,6 +258,7 @@ void lua_core_reset_app() {
     sound_stop();         // an app must never leave a tone playing
     nfc_service_stop();   // RF field off, an app must never leave it on
     usb_service_reset_app(); // release every HID key/button and drop unsent reports
+    power_clear_app_timeout(); // sys.setSleepTimeout() only lasts for one app run
     g_app_dir.clear();
     if (L) {
         lua_pushglobaltable(L);
@@ -608,6 +610,22 @@ LuaConfig lua_core_load_config(const char* script) {
         lua_Integer v = lua_tointeger(L, -1);
         cfg.volume = (v < 0) ? 0 : (uint32_t)v;
         cfg.has_volume = true;
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, -1, "sleep_minutes");
+    if (lua_isnumber(L, -1)) {
+        lua_Integer m = lua_tointeger(L, -1);
+        cfg.sleep_minutes = (m < 0) ? 0 : (uint32_t)m;
+        cfg.has_sleep_minutes = true;
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, -1, "app_sleep_minutes");
+    if (lua_isnumber(L, -1)) {
+        lua_Integer m = lua_tointeger(L, -1);
+        cfg.app_sleep_minutes = (m < 0) ? 0 : (uint32_t)m;
+        cfg.has_app_sleep_minutes = true;
     }
     lua_pop(L, 1);
 

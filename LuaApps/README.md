@@ -49,8 +49,32 @@ sys.millis()                                 -- returns ms since boot
 sys.serialPrint("debug message")              -- prints to the USB serial console
 local imuData = sys.getImu()                  -- gets current IMU sensor reading
 sys.appDir()                                  -- this app's own folder, e.g. "/singularity/apps/weather" (nil for built-in apps)
+sys.sleep()                                   -- screen off + sleep, any key wakes it (see below)
+sys.sleep("`")                                -- only the ` key wakes it (ESC without Fn)
+sys.sleep("esc")                              -- only Fn + ` wakes it (ESC with Fn)
 ```
 Keys register as **numbers**, not characters compare against the numeric code, e.g. `if key == 8 then` for backspace, not `if key == '\b' then`.
+
+**Sleep:** `sys.sleep([wake])` takes `"any"` (default), `` "`" `` or `"esc"`. The sleep starts after the current `update()` / `on_key()` / top-level code returns, and the app carries on where it left off after waking up (RAM and Lua state are kept). The key that wakes the device is swallowed, it is not passed to `on_key()`. The USB serial connection drops while asleep. A minimal sleep app:
+
+```lua
+gfx.clearScreen()
+gfx.drawText("Zzz...", 10, 40, 2)
+sys.sleep("esc")   -- Fn + ` to wake
+```
+
+The device also sleeps by itself after a period without key presses (see `cnfig.setSleepTimeout` below). An open app uses its own, longer timeout (`app_sleep_minutes`, default 30 min), and an app can override it for the duration of its run:
+
+```lua
+sys.setSleepTimeout(0)     -- never auto-sleep while this app runs (e.g. an IR/ESP-NOW listener)
+sys.setSleepTimeout(60)    -- sleep after 60 idle minutes instead
+sys.setSleepTimeout(nil)   -- back to the configured value
+local m = sys.getSleepTimeout()   -- the timeout in force right now (0 = never)
+```
+
+The override is dropped automatically when the app closes. `sys.sleep()` always works, whatever the timeouts are.
+
+After waking, the USB serial port is re-enumerated, so a serial monitor may need to reconnect.
 
 ### Time (NTP)
 
@@ -443,7 +467,13 @@ Navigation is constrained to the given root path — `..` appears when inside a 
 cnfig.setThemeColor(0x07E0)   -- applies immediately and persists to config.lua
 cnfig.setBootDelay(3000)      -- clamped to 1000–10000ms internally
 cnfig.setTimezone("CET-1CEST,M3.5.0,M10.5.0/3")   -- POSIX TZ string for the status bar clock and sys.time(), persists
+cnfig.setSleepTimeout(5)      -- auto-sleep after this many idle minutes (no key press) while in the menu, 0 = never sleep; default 5, max 1440, persists
+local minutes = cnfig.getSleepTimeout()
+cnfig.setAppSleepTimeout(30)  -- same, but while an app is open; default 30, 0 = never sleep while an app is open, persists
+local app_minutes = cnfig.getAppSleepTimeout()
 ```
+
+Auto-sleep wakes on any key. Both timeouts are editable in the built-in Config app ("Set Auto Sleep" / "Set App Sleep") and stored as `sleep_minutes` / `app_sleep_minutes` in `config.lua`. It is skipped while an app is emulating an NFC tag. Apps that only wait for outside events (IR, ESP-NOW, BLE...) with no key presses stop receiving while the device sleeps, so they should call `sys.setSleepTimeout(0)`.
 
 ### Misc
 

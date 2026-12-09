@@ -3,6 +3,7 @@
 #include "status_bar.h"
 #include "config.h"
 #include "pins.h"
+#include "power.h"
 #include "../modules/ir/ir_service.h"
 #include "M5Cardputer.h"
 #include "../modules/wifi/wifi.h"
@@ -46,6 +47,35 @@ static int l_config_set_boot_delay(lua_State* L) {
     int ms = luaL_checkinteger(L, 1);
     config_set_boot_delay_ms((uint32_t)ms);
     return 0;
+}
+
+// cnfig.setSleepTimeout(minutes) - idle minutes before auto-sleep, 0 disables it. Persists to config.lua.
+static int l_config_set_sleep_timeout(lua_State* L) {
+    lua_Integer minutes = luaL_checkinteger(L, 1);
+    if (minutes < 0) minutes = 0;
+    if (minutes > SG_SLEEP_MINUTES_MAX) minutes = SG_SLEEP_MINUTES_MAX;
+    config_set_sleep_minutes((uint32_t)minutes);
+    return 0;
+}
+
+// cnfig.getSleepTimeout() -> minutes (0 = auto-sleep is off)
+static int l_config_get_sleep_timeout(lua_State* L) {
+    lua_pushinteger(L, (lua_Integer)SLEEP_TIMEOUT_MIN);
+    return 1;
+}
+
+// cnfig.setAppSleepTimeout(minutes) - idle minutes before auto-sleep while an app is open, 0 = never
+static int l_config_set_app_sleep_timeout(lua_State* L) {
+    lua_Integer minutes = luaL_checkinteger(L, 1);
+    if (minutes < 0) minutes = 0;
+    if (minutes > SG_SLEEP_MINUTES_MAX) minutes = SG_SLEEP_MINUTES_MAX;
+    config_set_app_sleep_minutes((uint32_t)minutes);
+    return 0;
+}
+
+static int l_config_get_app_sleep_timeout(lua_State* L) {
+    lua_pushinteger(L, (lua_Integer)APP_SLEEP_TIMEOUT_MIN);
+    return 1;
 }
 
 // cnfig.setTimezone("CET-1CEST,M3.5.0,M10.5.0/3") - POSIX TZ string, persists to config.lua
@@ -203,6 +233,47 @@ static int l_get_imu(lua_State* L) {
         lua_rawseti(L, -2, i + 1);
     }
 
+    return 1;
+}
+
+// sys.sleep([wake]) - turn the screen off and sleep until the wake key is pressed.
+//   wake = "any" (default): any key wakes it
+//          "`":   only the ` key (ESC without Fn)
+//          "esc": only Fn + ` (ESC with Fn)
+// The sleep starts after the current update()/on_key()/top-level code returns, and the app carries
+// on where it was after waking up. The wake key is not passed on to the app.
+static int l_sys_sleep(lua_State* L) {
+    const char* wake = luaL_optstring(L, 1, "any");
+    SleepWake mode;
+    if (strcmp(wake, "any") == 0) {
+        mode = SLEEP_WAKE_ANY;
+    } else if (strcmp(wake, "`") == 0) {
+        mode = SLEEP_WAKE_TICK;
+    } else if (strcmp(wake, "esc") == 0) {
+        mode = SLEEP_WAKE_ESC;
+    } else {
+        return luaL_argerror(L, 1, "wake must be \"any\", \"`\" or \"esc\"");
+    }
+    power_request_sleep(mode);
+    return 0;
+}
+
+// sys.setSleepTimeout([minutes]) - override the idle auto-sleep timeout for this app run only.
+//   minutes = 0: never auto-sleep while this app runs; nil/omitted: back to the configured value.
+// sys.getSleepTimeout() -> the timeout in force right now (minutes, 0 = never)
+static int l_sys_set_sleep_timeout(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        power_clear_app_timeout();
+        return 0;
+    }
+    lua_Integer minutes = luaL_checkinteger(L, 1);
+    if (minutes < 0) minutes = 0;
+    power_set_app_timeout((uint32_t)minutes);
+    return 0;
+}
+
+static int l_sys_get_sleep_timeout(lua_State* L) {
+    lua_pushinteger(L, (lua_Integer)power_effective_timeout_min());
     return 1;
 }
 
@@ -1242,6 +1313,10 @@ static const luaL_Reg cnfig_lib[] = {
     {"setThemeColor", l_config_set_theme_color},
     {"setBootDelay", l_config_set_boot_delay},
     {"setTimezone", l_config_set_timezone},
+    {"setSleepTimeout", l_config_set_sleep_timeout},
+    {"getSleepTimeout", l_config_get_sleep_timeout},
+    {"setAppSleepTimeout", l_config_set_app_sleep_timeout},
+    {"getAppSleepTimeout", l_config_get_app_sleep_timeout},
     {NULL, NULL}
 };
 
@@ -1268,6 +1343,9 @@ static const luaL_Reg sys_lib[] = {
     {"millis", l_millis},
     {"keyPressed", l_key_is_pressed},
     {"getImu", l_get_imu},
+    {"sleep", l_sys_sleep},
+    {"setSleepTimeout", l_sys_set_sleep_timeout},
+    {"getSleepTimeout", l_sys_get_sleep_timeout},
     {"appDir", l_sys_app_dir},
     {"ntpSynced", l_sys_ntp_synced},
     {"epoch", l_sys_epoch},
