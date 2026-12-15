@@ -1,10 +1,11 @@
 #include "http_service.h"
 #include <HTTPClient.h>
+#include <WiFi.h>
+#include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <memory>
 #include <vector>
-
 namespace {
 
 // Owns every heap object created for one request. Everything is released
