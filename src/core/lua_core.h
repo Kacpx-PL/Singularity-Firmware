@@ -30,6 +30,10 @@ struct LuaConfig {
     std::string timezone;
     bool has_volume;
     uint32_t volume;
+    bool has_sleep_minutes;
+    uint32_t sleep_minutes;
+    bool has_app_sleep_minutes;
+    uint32_t app_sleep_minutes;
 };
 
 void lua_core_init();

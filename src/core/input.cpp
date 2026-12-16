@@ -1,4 +1,5 @@
 #include "input.h"
+#include "power.h"
 #include <M5Cardputer.h>
 
 char input_read() {
@@ -6,6 +7,8 @@ char input_read() {
     if (!M5Cardputer.Keyboard.isChange()) {
         return 0;
     }
+
+    power_note_activity();   // any key event restarts the auto-sleep timer
 
     if (!M5Cardputer.Keyboard.isPressed()) {
         return 0;

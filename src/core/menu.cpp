@@ -186,6 +186,10 @@ static void draw_menu() {
 
 // --- Public API ---
 
+bool menu_app_open() {
+    return state == STATE_APP;
+}
+
 void menu_init() {
     path_stack = { SG_APPS_DIR };
     rebuild_menu();

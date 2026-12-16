@@ -6,10 +6,10 @@
 #include <cctype>
 
 void ir_init() {
-    IrSender.begin(DISABLE_LED_FEEDBACK);
+    //IrSender.begin(DISABLE_LED_FEEDBACK);
     IrSender.setSendPin(IR_TX_PIN);
 
-    IrReceiver.begin(IR_RX_PIN, DISABLE_LED_FEEDBACK);
+    IrReceiver.begin(IR_RX_PIN); //DISABLE_LED_FEEDBACK
 }
 
 // "NECext", "necext", "NEC-EXT" and "NEC_ext" all become "NECEXT"; this makes matching

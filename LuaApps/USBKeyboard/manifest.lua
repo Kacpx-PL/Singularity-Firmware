@@ -1,6 +1,6 @@
 return {
     type = "app",
-    name = "NTP Test",
-    icon = "icon_cog",
+    name = "USBKeyboard",
+    icon = "icon_usb",
     entry = "main.lua"
 }

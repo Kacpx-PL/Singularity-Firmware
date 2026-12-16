@@ -49,8 +49,32 @@ sys.millis()                                 -- returns ms since boot
 sys.serialPrint("debug message")              -- prints to the USB serial console
 local imuData = sys.getImu()                  -- gets current IMU sensor reading
 sys.appDir()                                  -- this app's own folder, e.g. "/singularity/apps/weather" (nil for built-in apps)
+sys.sleep()                                   -- screen off + sleep, any key wakes it (see below)
+sys.sleep("`")                                -- only the ` key wakes it (ESC without Fn)
+sys.sleep("esc")                              -- only Fn + ` wakes it (ESC with Fn)
 ```
 Keys register as **numbers**, not characters compare against the numeric code, e.g. `if key == 8 then` for backspace, not `if key == '\b' then`.
+
+**Sleep:** `sys.sleep([wake])` takes `"any"` (default), `` "`" `` or `"esc"`. The sleep starts after the current `update()` / `on_key()` / top-level code returns, and the app carries on where it left off after waking up (RAM and Lua state are kept). The key that wakes the device is swallowed, it is not passed to `on_key()`. The USB serial connection drops while asleep. A minimal sleep app:
+
+```lua
+gfx.clearScreen()
+gfx.drawText("Zzz...", 10, 40, 2)
+sys.sleep("esc")   -- Fn + ` to wake
+```
+
+The device also sleeps by itself after a period without key presses (see `cnfig.setSleepTimeout` below). An open app uses its own, longer timeout (`app_sleep_minutes`, default 30 min), and an app can override it for the duration of its run:
+
+```lua
+sys.setSleepTimeout(0)     -- never auto-sleep while this app runs (e.g. an IR/ESP-NOW listener)
+sys.setSleepTimeout(60)    -- sleep after 60 idle minutes instead
+sys.setSleepTimeout(nil)   -- back to the configured value
+local m = sys.getSleepTimeout()   -- the timeout in force right now (0 = never)
+```
+
+The override is dropped automatically when the app closes. `sys.sleep()` always works, whatever the timeouts are.
+
+After waking, the USB serial port is re-enumerated, so a serial monitor may need to reconnect.
 
 ### Time (NTP)
 
@@ -345,6 +369,49 @@ i2c.close()                         -- optional, it also happens automatically w
 - While I2C is open, `gpio.read/write` on pins 1 and 2 raise an error.
 - Calling `i2c.write/read/writeRead/scan` before `i2c.begin()` raises an error.
 
+### USB (HID keyboard / mouse / media keys)
+
+The Cardputer can act as a USB keyboard, mouse and media-key device for a PC, phone or tablet. Nothing USB-related runs until an app calls `usb.begin()`.
+
+**`usb.begin()` re-enumerates the device and the USB serial console goes away until the next reboot** (the same way leaving USB storage mode does). `sys.serialPrint` output is dropped after that. Flash with the G0 button held if auto-reset into the bootloader stops working.
+
+Nothing blocks: every call queues HID reports and returns, and the firmware sends them in the background as the host polls. When the app closes, unsent reports are dropped and every key/button is released.
+
+```lua
+usb.begin()                     -- start HID (true on success, safe to call again)
+usb.started()                   -- begin() was called since boot
+usb.connected()                 -- a host has enumerated us and is awake: wait for this before typing
+
+-- Keyboard. `key` is the integer from on_key(), or a name string.
+usb.kbdWrite("Hello\n")         -- type UTF-8 text (\n = Enter, \t = Tab); true if all of it was queued
+usb.kbdTap("enter")             -- press + release
+usb.kbdPress("ctrl")            -- hold (up to 6 keys + modifiers)
+usb.kbdTap('c')
+usb.kbdRelease("ctrl")
+usb.kbdReleaseAll()
+usb.kbdPending()                -- reports still waiting to be sent (0 = idle)
+usb.kbdLeds()                   -- host LED state: { num = bool, caps = bool, scroll = bool }
+
+usb.setLayout("pl")             -- layout the HOST uses for kbdWrite: "us" (default) or "pl"
+usb.getLayout()
+
+-- Media / system keys
+usb.consumer("volup")           -- volup voldown mute playpause next prev stop eject brightup
+                                -- brightdown home back search calculator mail browser, or a raw usage number
+
+-- Mouse
+usb.mouseMove(dx, dy, wheel)    -- relative, each clamped to -127..127 per call (wheel optional)
+usb.mouseClick("left")          -- left right middle back forward
+usb.mousePress("left")
+usb.mouseRelease("left")
+```
+
+Key names: `enter esc tab backspace delete space up down left right home end pageup pagedown insert capslock printscreen pause menu f1`..`f24`, and the modifiers `ctrl shift alt altgr gui` (plus `l`/`r` prefixed variants such as `rctrl`).
+
+All the calls that send something return `false` (and queue nothing) when no host is connected or the queue is full (about 250 typed characters at once). Check `usb.connected()` first and `usb.kbdPending()` before queueing a long text.
+
+The keyboard sends key *positions*, so the host's layout decides what appears. `usb.kbdWrite` assumes a US layout, or Polish (Programmer's) after `usb.setLayout("pl")`, which adds `ą ć ę ł ń ó ś ź ż` as AltGr combos. Characters the layout can't type are skipped. If the host has Caps Lock on, letters come out inverted.
+
 ### UI widgets
 
 **Scrolling list:**
@@ -400,7 +467,13 @@ Navigation is constrained to the given root path — `..` appears when inside a 
 cnfig.setThemeColor(0x07E0)   -- applies immediately and persists to config.lua
 cnfig.setBootDelay(3000)      -- clamped to 1000–10000ms internally
 cnfig.setTimezone("CET-1CEST,M3.5.0,M10.5.0/3")   -- POSIX TZ string for the status bar clock and sys.time(), persists
+cnfig.setSleepTimeout(5)      -- auto-sleep after this many idle minutes (no key press) while in the menu, 0 = never sleep; default 5, max 1440, persists
+local minutes = cnfig.getSleepTimeout()
+cnfig.setAppSleepTimeout(30)  -- same, but while an app is open; default 30, 0 = never sleep while an app is open, persists
+local app_minutes = cnfig.getAppSleepTimeout()
 ```
+
+Auto-sleep wakes on any key. Both timeouts are editable in the built-in Config app ("Set Auto Sleep" / "Set App Sleep") and stored as `sleep_minutes` / `app_sleep_minutes` in `config.lua`. It is skipped while an app is emulating an NFC tag. Apps that only wait for outside events (IR, ESP-NOW, BLE...) with no key presses stop receiving while the device sleeps, so they should call `sys.setSleepTimeout(0)`.
 
 ### Misc
 

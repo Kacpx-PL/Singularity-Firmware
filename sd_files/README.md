@@ -52,3 +52,12 @@ more will be added as updates come
 | `icon_bluetooth` | Bluetooth |
 | `icon_tool` | Tools / utility |
 | `icon_module` | Expansion module / cap |
+| `icon_wifi` | Wifi |
+| `icon_calc` | Calculator |
+| `icon_cloud` | Cloud |
+| `icon_game` | Game Controller |
+| `icon_bin` | 1s and 0s |
+| `icon_nfc` | Nfc |
+| `icon_usb` | Usb connector | 
+| `icon_rf` | Antenna | 
+| `icon_folder` | Folder |
