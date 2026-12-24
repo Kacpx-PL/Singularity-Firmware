@@ -6,4 +6,5 @@
 #define SG_KEY_VOL_DOWN ((char)0x02)
 #define SG_KEY_VOL_UP   ((char)0x03)
 
+void input_init();
 char input_read();

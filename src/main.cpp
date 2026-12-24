@@ -70,6 +70,7 @@ void setup() {
     Serial.begin(115200);
     auto cfg = M5.config();
     M5Cardputer.begin(cfg);
+    input_init();
 
     spi_bus_early_init();   // cap CS pins high before the SD card starts talking
     bool sd_ok = storage_init();
