@@ -1,5 +1,5 @@
     Singularity Firmware - Firmware for cardputer-adv
-    Copyright (C) 2027  Kacpx-PL
+    Copyright (C) 2026  Kacpx-PL
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
