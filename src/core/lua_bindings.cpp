@@ -966,12 +966,7 @@ static int l_espnow_receive(lua_State* L) {
     return 1;
 }
 
-static int l_http_fetch(lua_State* L) {
-    const char* url = luaL_checkstring(L, 1);
-    int timeout_ms = luaL_optinteger(L, 2, 10000);
-
-    HttpResponse response = http_fetch(url, timeout_ms);
-    lua_core_watchdog_kick(); // blocking network time doesn't count against the script
+static void push_http_response(lua_State* L, const HttpResponse& response) {
     lua_createtable(L, 0, 4);
 
     lua_pushinteger(L, response.status_code);
@@ -995,7 +990,47 @@ static int l_http_fetch(lua_State* L) {
         lua_pushstring(L, "");
         lua_setfield(L, -2, "error");
     }
+}
 
+static int l_http_fetch(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    int timeout_ms = luaL_optinteger(L, 2, 10000);
+
+    HttpResponse response = http_fetch(url, timeout_ms);
+    lua_core_watchdog_kick(); // blocking network time doesn't count against the script
+    push_http_response(L, response);
+    return 1;
+}
+
+static int l_http_fetch_start(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    int timeout_ms = luaL_optinteger(L, 2, 10000);
+    const char* err = nullptr;
+
+    if (!http_fetch_start(url, timeout_ms, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "could not start HTTP request");
+        return 2;
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+static int l_http_fetch_status(lua_State* L) {
+    lua_pushstring(L, http_fetch_status());
+    return 1;
+}
+
+static int l_http_fetch_result(lua_State* L) {
+    HttpResponse response;
+    const char* err = nullptr;
+    if (!http_fetch_result(response, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "HTTP request result is not ready");
+        return 2;
+    }
+
+    push_http_response(L, response);
     return 1;
 }
 
@@ -1479,6 +1514,9 @@ static const luaL_Reg espnow_lib[] = {
 
 static const luaL_Reg http_lib[] = {
     {"fetch", l_http_fetch},
+    {"fetchStart", l_http_fetch_start},
+    {"fetchStatus", l_http_fetch_status},
+    {"fetchResult", l_http_fetch_result},
     {"jsonParse", l_json_parse},
     {NULL, NULL}
 };

@@ -171,40 +171,40 @@ end
 
 ### Http/Json
 
-Note : http fetching is blocking it will block all draw calls untill the fetch succeeds/fails\
-before calling its worth adding a screen eg "Loading..."
+`http.fetchStart(url [, timeout_ms])` starts a request in the background, so the app can keep drawing while the network request runs. Only one request may be active; retrieve its result before starting another.
 
-```
-http.fetch(url)
-http.jsonParse(jsonstring)
-```
-``http.fetch`` returns 2 values result, err                 -- result, error
-``http.jsonParse `` also returns 2 values lua_table, err    -- result, error
-
-Example usage :
-```
-local res, err = http.fetch("https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m") -- berlin
-
-if err then
-    sys.serialPrint("httperr")
-    return
+```lua
+local started, err = http.fetchStart(
+    "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m")
+if not started then
+    sys.serialPrint(err)
 end
 
-local jres, jerr = http.jsonParse(res)
-
-if jerr then
-    sys.serialPrint("jsonerr")
-    return
+function update()
+    if http.fetchStatus() == "complete" then
+        local response, fetch_err = http.fetchResult()
+        if not response then
+            sys.serialPrint(fetch_err)
+        elseif response.ok then
+            local data, json_err = http.jsonParse(response)
+            if data then
+                gfx.clearScreen()
+                gfx.drawText(tostring(data.current.temperature_2m), 10, 30)
+            else
+                sys.serialPrint(json_err)
+            end
+        else
+            sys.serialPrint(response.error)
+        end
+    end
 end
-
-if not jres or not jres.current then
-    sys.serialPrint("apierr")
-    return
-end
-
-gfx.clearScreen()
-gfx.drawText(tostring(jres.current.temperature_2m), 10, 30)
 ```
+
+`http.fetchStatus()` returns `"idle"`, `"running"`, or `"complete"`. `http.fetchResult()` returns the response table once complete, then returns the service to `"idle"`; before completion it returns `nil, error`. The response has `status_code`, `ok`, `body`, and `error` fields. `http.jsonParse(value)` accepts either a JSON string or this response table and returns `lua_table, error`.
+
+Closing the app discards an unread response. An in-progress request may finish in the background using its timeout; a new request cannot start until it finishes.
+
+> **Deprecated:** `http.fetch(url [, timeout_ms])` remains available for compatibility, but blocks the app loop until the request finishes. Prefer `http.fetchStart`, `http.fetchStatus`, and `http.fetchResult`.
 
 ### BLE scanning
 
