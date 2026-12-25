@@ -128,10 +128,10 @@ char input_read() {
         result = status.word[0];
     }
 
-    Serial.printf("[INPUT] fn=%d word_size=%u word0=0x%02X -> key=0x%02X\n",
-                  status.fn,
-                  (unsigned)status.word.size(),
-                  status.word.empty() ? 0 : (unsigned char)status.word[0],
-                  (unsigned char)result);
+    //Serial.printf("[INPUT] fn=%d word_size=%u word0=0x%02X -> key=0x%02X\n",
+    //              status.fn,
+    //              (unsigned)status.word.size(),
+    //              status.word.empty() ? 0 : (unsigned char)status.word[0],
+    //              (unsigned char)result);
     return result;
 }

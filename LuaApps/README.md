@@ -6,7 +6,7 @@ For file structure see `sd_files`.
 
 # Lua API Reference
 
-Every app has access to these global namespaces (`gfx`, `wifi`, `ble`, `espnow`, `http`, `ir`, `i2c`, `snd`, `sys`, `gpio`, `cnfig`). No `require`/`import` needed — they are all registered directly into the Lua environment at startup.
+Every app has access to these global namespaces (`gfx`, `wifi`, `ble`, `espnow`, `http`, `ir`, `i2c`, `snd`, `rf`, `nfc`, `sys`, `gpio`, `cnfig`). No `require`/`import` needed — they are all registered directly into the Lua environment at startup.
 
 ## App Lifecycle
 
@@ -316,6 +316,33 @@ A dump is just a loop that collects the blocks; save it with `storage.writeBytes
 A card that stays on the cap keeps being reported on every call (identified once, then only its UID is re-checked), and `nfc.scan()` returns `nil` once it is taken away. Compare `card.uid` between calls to notice a change.
 
 See the `nfc_scan` example app in this folder.
+
+### RF RSSI scanner (CC1101 cap)
+
+The receive-only `rf` API sweeps the CC1101 silicon windows: 300-348, 387-464, and 779-928 MHz. The Cap CC1101's nominal RF matching/antenna bands are 315, 433, and 868/915 MHz; it selects the matching RF switch path while sweeping. Antenna response can be reduced away from those nominal bands. It samples RSSI only: it does not decode protocols or transmit.
+
+```lua
+rf.available()                            -- true if the CC1101 cap was detected at boot
+rf.start("315" [, step_hz [, dwell_ms [, start_hz [, end_hz]]]])
+                                            -- true | nil, error; defaults: 200000 Hz, 8 ms, full band
+local sample, err = rf.poll()             -- sample table | nil while waiting | nil, error
+rf.stop()                                 -- stop receive and leave the radio in standby
+```
+
+`step_hz` must be 400..1000000 and `dwell_ms` 3..1000. Optional `start_hz` and `end_hz` narrow the scan, and must both fit inside the selected band. The band argument is `"315"`, `"433"`, or `"868/915"`. The frequency synthesizer advances in roughly 397 Hz increments, so 400 Hz is the smallest non-repeating step; the receiver filter bottoms out at 58 kHz, so finer steps oversample rather than provide equivalent signal separation. The receiver bandwidth is automatically narrowed as the step size decreases. `rf.poll()` returns one sample when its dwell has elapsed:
+
+```lua
+sample = {
+    frequency_hz = 315000000,
+    rssi_dbm = -92.0,
+    index = 1,     -- position in this sweep
+    count = 241,   -- samples in this sweep for the requested step
+}
+```
+
+Call `rf.poll()` from `update()` to keep the app responsive. The first `rf.start()` initializes the radio and can take about 150 ms; sampling is nonblocking after that. Starting a new sweep replaces the current one. The firmware stops RF reception automatically when the app closes. RSSI is an uncalibrated channel-power indication, not a spectrum-analyzer measurement; actual antenna response depends on the selected cap RF path.
+
+The `RFScan` example app keeps a separate trace for each band while it remains open. Switching bands restores that band's last trace; each new sweep replaces points only as they are sampled. It targets at most two samples per graph column, avoiding long sweeps with samples the display cannot show distinctly. Use W/S to zoom in/out and A/D to pan; changing the frequency window clears only that band's trace because its frequency axis changed.
 
 ### GPIO
 
