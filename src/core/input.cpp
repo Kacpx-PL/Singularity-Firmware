@@ -3,9 +3,92 @@
 #include "pins.h"
 #include <M5Cardputer.h>
 #include <utility/Adafruit_TCA8418/Adafruit_TCA8418.h>
+#include <algorithm>
+#include <memory>
 #include <vector>
 
 static constexpr uint32_t SG_KB_INT_STUCK_MS = 500;
+
+class PollingTCA8418KeyboardReader : public KeyboardReader {
+public:
+    void begin() override {
+        _controller.reset(new Adafruit_TCA8418());
+        if (!_controller->begin()) {
+            Serial.println("[INPUT] failed to initialize TCA8418");
+            return;
+        }
+
+        _controller->matrix(7, 8);
+        _controller->flush();
+        pinMode(SG_PIN_KB_INT, INPUT);
+        attachInterruptArg(digitalPinToInterrupt(SG_PIN_KB_INT), interrupt_handler, this, CHANGE);
+        _controller->enableInterrupts();
+    }
+
+    void update() override {
+        if (!_controller || (!_interrupt_pending && digitalRead(SG_PIN_KB_INT) != LOW)) {
+            return;
+        }
+
+        _interrupt_pending = true;
+        for (int round = 0; round < 8; ++round) {
+            bool consumed_event = false;
+            for (int i = 0; i < 16; ++i) {
+                const uint8_t event = _controller->getEvent();
+                if (event == 0) {
+                    break;
+                }
+                consumed_event = true;
+                update_key_list(event);
+            }
+
+            _controller->writeRegister8(TCA8418_REG_INT_STAT, TCA8418_REG_STAT_K_INT);
+            const uint8_t int_status = _controller->readRegister8(TCA8418_REG_INT_STAT);
+            if ((int_status & TCA8418_REG_STAT_K_INT) == 0 &&
+                digitalRead(SG_PIN_KB_INT) != LOW) {
+                _interrupt_pending = false;
+                return;
+            }
+            if (!consumed_event) {
+                break;
+            }
+        }
+    }
+
+private:
+    static void IRAM_ATTR interrupt_handler(void* arg) {
+        static_cast<PollingTCA8418KeyboardReader*>(arg)->_interrupt_pending = true;
+    }
+
+    void update_key_list(uint8_t event) {
+        const int key_index = (event & 0x7F) - 1;
+        if (key_index < 0) {
+            return;
+        }
+
+        const int controller_row = key_index / 10;
+        const int controller_col = key_index % 10;
+        if (controller_row > 6 || controller_col > 7) {
+            return;
+        }
+
+        Point2D_t point;
+        point.x = controller_row * 2 + (controller_col > 3 ? 1 : 0);
+        point.y = (controller_col + 4) % 4;
+
+        auto it = std::find(_key_list.begin(), _key_list.end(), point);
+        if (event & 0x80) {
+            if (it == _key_list.end()) {
+                _key_list.push_back(point);
+            }
+        } else if (it != _key_list.end()) {
+            _key_list.erase(it);
+        }
+    }
+
+    std::unique_ptr<Adafruit_TCA8418> _controller;
+    volatile bool _interrupt_pending = false;
+};
 
 static Adafruit_TCA8418& keyboard_controller() {
     static Adafruit_TCA8418 controller;
@@ -30,20 +113,23 @@ void input_init() {
         return;
     }
 
+    detachInterrupt(digitalPinToInterrupt(SG_PIN_KB_INT));
+    M5Cardputer.Keyboard.begin(
+        std::unique_ptr<KeyboardReader>(new PollingTCA8418KeyboardReader()));
     input_configure_keyboard_interrupts();
 }
 
 static void input_recover_stuck_keyboard() {
     Serial.println("[INPUT] keyboard IRQ stuck low; resetting ADV reader");
     detachInterrupt(digitalPinToInterrupt(SG_PIN_KB_INT));
-    M5Cardputer.Keyboard.begin();
+    M5Cardputer.Keyboard.begin(
+        std::unique_ptr<KeyboardReader>(new PollingTCA8418KeyboardReader()));
     input_configure_keyboard_interrupts();
     M5Cardputer.Keyboard.updateKeysState();
 }
 
 char input_read() {
     static std::vector<Point2D_t> previous_keys;
-    static uint32_t last_health_report = 0;
     static uint32_t kb_int_low_since = 0;
     static bool tracking_kb_int_low = false;
 
@@ -67,37 +153,19 @@ char input_read() {
         }
     }
 
-    const bool changed = M5Cardputer.Keyboard.isChange();
+    const bool library_changed = M5Cardputer.Keyboard.isChange();
     const auto& keys = M5Cardputer.Keyboard.keyList();
     const bool key_list_changed = keys != previous_keys;
     previous_keys = keys;
-
-    if (is_adv && now - last_health_report >= 1000) {
-        Serial.printf("[INPUT] health: kb_int=%d keys=%u\n",
-                      kb_int,
-                      (unsigned)keys.size());
-        last_health_report = now;
-    }
-
-    if (key_list_changed && !changed) {
-        Serial.printf("[INPUT] key list changed but isChange() was false (keys=%u)\n",
-                      (unsigned)keys.size());
-    }
+    const bool changed = library_changed || key_list_changed;
 
     if (!changed) {
         return 0;
     }
 
-    Serial.printf("[INPUT] key state changed (keys=%u):", (unsigned)keys.size());
-    for (const auto& key : keys) {
-        Serial.printf(" (%d,%d)", key.x, key.y);
-    }
-    Serial.println();
-
     power_note_activity();   // any key event restarts the auto-sleep timer
 
     if (!M5Cardputer.Keyboard.isPressed()) {
-        Serial.println("[INPUT] all keys released");
         return 0;
     }
 
@@ -128,10 +196,5 @@ char input_read() {
         result = status.word[0];
     }
 
-    //Serial.printf("[INPUT] fn=%d word_size=%u word0=0x%02X -> key=0x%02X\n",
-    //              status.fn,
-    //              (unsigned)status.word.size(),
-    //              status.word.empty() ? 0 : (unsigned char)status.word[0],
-    //              (unsigned char)result);
     return result;
 }
