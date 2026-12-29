@@ -17,6 +17,7 @@
 #include "../modules/sound/sound_service.h"
 #include "../modules/ntp/ntp_service.h"
 #include "../modules/nfc/nfc_service.h"
+#include "../modules/rf/rf_service.h"
 
 extern "C" {
     #include "lua.h"
@@ -965,12 +966,7 @@ static int l_espnow_receive(lua_State* L) {
     return 1;
 }
 
-static int l_http_fetch(lua_State* L) {
-    const char* url = luaL_checkstring(L, 1);
-    int timeout_ms = luaL_optinteger(L, 2, 10000);
-
-    HttpResponse response = http_fetch(url, timeout_ms);
-    lua_core_watchdog_kick(); // blocking network time doesn't count against the script
+static void push_http_response(lua_State* L, const HttpResponse& response) {
     lua_createtable(L, 0, 4);
 
     lua_pushinteger(L, response.status_code);
@@ -994,7 +990,47 @@ static int l_http_fetch(lua_State* L) {
         lua_pushstring(L, "");
         lua_setfield(L, -2, "error");
     }
+}
 
+static int l_http_fetch(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    int timeout_ms = luaL_optinteger(L, 2, 10000);
+
+    HttpResponse response = http_fetch(url, timeout_ms);
+    lua_core_watchdog_kick(); // blocking network time doesn't count against the script
+    push_http_response(L, response);
+    return 1;
+}
+
+static int l_http_fetch_start(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    int timeout_ms = luaL_optinteger(L, 2, 10000);
+    const char* err = nullptr;
+
+    if (!http_fetch_start(url, timeout_ms, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "could not start HTTP request");
+        return 2;
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+static int l_http_fetch_status(lua_State* L) {
+    lua_pushstring(L, http_fetch_status());
+    return 1;
+}
+
+static int l_http_fetch_result(lua_State* L) {
+    HttpResponse response;
+    const char* err = nullptr;
+    if (!http_fetch_result(response, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "HTTP request result is not ready");
+        return 2;
+    }
+
+    push_http_response(L, response);
     return 1;
 }
 
@@ -1294,6 +1330,93 @@ static int l_nfc_emulate_stop(lua_State* L) {
     return 0;
 }
 
+// rf.available() -> true if the CC1101 cap was detected at boot
+static int l_rf_available(lua_State* L) {
+    lua_pushboolean(L, rf_service_available());
+    return 1;
+}
+
+// rf.start("315"|"433"|"868/915" [, step_hz [, dwell_ms [, start_hz [, end_hz]]]]) -> true | nil, error
+static int l_rf_start(lua_State* L) {
+    const char* band_name = luaL_checkstring(L, 1);
+    RfBand band;
+    if (strcmp(band_name, "315") == 0) {
+        band = RF_BAND_315;
+    } else if (strcmp(band_name, "433") == 0) {
+        band = RF_BAND_433;
+    } else if (strcmp(band_name, "868/915") == 0) {
+        band = RF_BAND_868_915;
+    } else {
+        return luaL_argerror(L, 1, "band must be \"315\", \"433\", or \"868/915\"");
+    }
+
+    const lua_Integer step_hz = luaL_optinteger(L, 2, 200000);
+    if (step_hz < 0 || (uint64_t)step_hz > UINT32_MAX) {
+        return luaL_argerror(L, 2, "step_hz is out of range");
+    }
+    const lua_Integer dwell_ms = luaL_optinteger(L, 3, 8);
+    if (dwell_ms < 0 || dwell_ms > UINT16_MAX) {
+        return luaL_argerror(L, 3, "dwell_ms is out of range");
+    }
+    const lua_Integer start_hz = luaL_optinteger(L, 4, 0);
+    if (start_hz < 0 || (uint64_t)start_hz > UINT32_MAX) {
+        return luaL_argerror(L, 4, "start_hz is out of range");
+    }
+    const lua_Integer end_hz = luaL_optinteger(L, 5, 0);
+    if (end_hz < 0 || (uint64_t)end_hz > UINT32_MAX) {
+        return luaL_argerror(L, 5, "end_hz is out of range");
+    }
+
+    const char* err = nullptr;
+    if (!rf_service_start(band, (uint32_t)step_hz, (uint16_t)dwell_ms,
+                          (uint32_t)start_hz, (uint32_t)end_hz, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "RF scan failed to start");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// rf.poll() -> { frequency_hz, rssi_dbm, index, count } | nil | nil, error
+static int l_rf_poll(lua_State* L) {
+    RfSample sample = {};
+    const char* err = nullptr;
+    if (!rf_service_poll(sample, &err)) {
+        lua_pushnil(L);
+        if (err) {
+            lua_pushstring(L, err);
+            return 2;
+        }
+        return 1;
+    }
+
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, sample.frequency_hz);
+    lua_setfield(L, -2, "frequency_hz");
+    lua_pushnumber(L, sample.rssi_dbm);
+    lua_setfield(L, -2, "rssi_dbm");
+    lua_pushinteger(L, sample.index);
+    lua_setfield(L, -2, "index");
+    lua_pushinteger(L, sample.count);
+    lua_setfield(L, -2, "count");
+    return 1;
+}
+
+// rf.stop() -> stop receiving and leave the CC1101 in standby
+static int l_rf_stop(lua_State* L) {
+    rf_service_stop();
+    return 0;
+}
+
+static const luaL_Reg rf_lib[] = {
+    {"available", l_rf_available},
+    {"start", l_rf_start},
+    {"poll", l_rf_poll},
+    {"stop", l_rf_stop},
+    {NULL, NULL}
+};
+
 static const luaL_Reg nfc_lib[] = {
     {"available", l_nfc_available},
     {"scan", l_nfc_scan},
@@ -1391,6 +1514,9 @@ static const luaL_Reg espnow_lib[] = {
 
 static const luaL_Reg http_lib[] = {
     {"fetch", l_http_fetch},
+    {"fetchStart", l_http_fetch_start},
+    {"fetchStatus", l_http_fetch_status},
+    {"fetchResult", l_http_fetch_result},
     {"jsonParse", l_json_parse},
     {NULL, NULL}
 };
@@ -1531,6 +1657,11 @@ void register_sound_bindings(lua_State* L) {
 void register_nfc_bindings(lua_State* L) {
     luaL_newlib(L, nfc_lib);
     lua_setglobal(L, "nfc");
+}
+
+void register_rf_bindings(lua_State* L) {
+    luaL_newlib(L, rf_lib);
+    lua_setglobal(L, "rf");
 }
 
 void registergfx_bindings(lua_State* L) {

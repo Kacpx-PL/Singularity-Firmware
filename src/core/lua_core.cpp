@@ -7,6 +7,7 @@
 #include "../modules/i2c/i2c_service.h"
 #include "../modules/sound/sound_service.h"
 #include "../modules/nfc/nfc_service.h"
+#include "../modules/rf/rf_service.h"
 #include "../modules/usb/usb_service.h"
 
 extern "C" {
@@ -219,6 +220,7 @@ void lua_core_init() {
     register_i2c_bindings(L);
     register_sound_bindings(L);
     register_nfc_bindings(L);
+    register_rf_bindings(L);
     register_usb_bindings(L);
     registergfx_bindings(L);
 
@@ -257,6 +259,7 @@ void lua_core_reset_app() {
     i2c_end();            // give the Grove port back (and re-enable IR receive)
     sound_stop();         // an app must never leave a tone playing
     nfc_service_stop();   // RF field off, an app must never leave it on
+    rf_service_stop();    // stop RF scanning and leave CC1101 in standby
     usb_service_reset_app(); // release every HID key/button and drop unsent reports
     power_clear_app_timeout(); // sys.setSleepTimeout() only lasts for one app run
     g_app_dir.clear();

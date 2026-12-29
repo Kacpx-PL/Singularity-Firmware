@@ -6,7 +6,7 @@ For file structure see `sd_files`.
 
 # Lua API Reference
 
-Every app has access to these global namespaces (`gfx`, `wifi`, `ble`, `espnow`, `http`, `ir`, `i2c`, `snd`, `sys`, `gpio`, `cnfig`). No `require`/`import` needed — they are all registered directly into the Lua environment at startup.
+Every app has access to these global namespaces (`gfx`, `wifi`, `ble`, `espnow`, `http`, `ir`, `i2c`, `snd`, `rf`, `nfc`, `sys`, `gpio`, `cnfig`). No `require`/`import` needed — they are all registered directly into the Lua environment at startup.
 
 ## App Lifecycle
 
@@ -171,40 +171,40 @@ end
 
 ### Http/Json
 
-Note : http fetching is blocking it will block all draw calls untill the fetch succeeds/fails\
-before calling its worth adding a screen eg "Loading..."
+`http.fetchStart(url [, timeout_ms])` starts a request in the background, so the app can keep drawing while the network request runs. Only one request may be active; retrieve its result before starting another.
 
-```
-http.fetch(url)
-http.jsonParse(jsonstring)
-```
-``http.fetch`` returns 2 values result, err                 -- result, error
-``http.jsonParse `` also returns 2 values lua_table, err    -- result, error
-
-Example usage :
-```
-local res, err = http.fetch("https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m") -- berlin
-
-if err then
-    sys.serialPrint("httperr")
-    return
+```lua
+local started, err = http.fetchStart(
+    "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m")
+if not started then
+    sys.serialPrint(err)
 end
 
-local jres, jerr = http.jsonParse(res)
-
-if jerr then
-    sys.serialPrint("jsonerr")
-    return
+function update()
+    if http.fetchStatus() == "complete" then
+        local response, fetch_err = http.fetchResult()
+        if not response then
+            sys.serialPrint(fetch_err)
+        elseif response.ok then
+            local data, json_err = http.jsonParse(response)
+            if data then
+                gfx.clearScreen()
+                gfx.drawText(tostring(data.current.temperature_2m), 10, 30)
+            else
+                sys.serialPrint(json_err)
+            end
+        else
+            sys.serialPrint(response.error)
+        end
+    end
 end
-
-if not jres or not jres.current then
-    sys.serialPrint("apierr")
-    return
-end
-
-gfx.clearScreen()
-gfx.drawText(tostring(jres.current.temperature_2m), 10, 30)
 ```
+
+`http.fetchStatus()` returns `"idle"`, `"running"`, or `"complete"`. `http.fetchResult()` returns the response table once complete, then returns the service to `"idle"`; before completion it returns `nil, error`. The response has `status_code`, `ok`, `body`, and `error` fields. `http.jsonParse(value)` accepts either a JSON string or this response table and returns `lua_table, error`.
+
+Closing the app discards an unread response. An in-progress request may finish in the background using its timeout; a new request cannot start until it finishes.
+
+> **Deprecated:** `http.fetch(url [, timeout_ms])` remains available for compatibility, but blocks the app loop until the request finishes. Prefer `http.fetchStart`, `http.fetchStatus`, and `http.fetchResult`.
 
 ### BLE scanning
 
@@ -316,6 +316,33 @@ A dump is just a loop that collects the blocks; save it with `storage.writeBytes
 A card that stays on the cap keeps being reported on every call (identified once, then only its UID is re-checked), and `nfc.scan()` returns `nil` once it is taken away. Compare `card.uid` between calls to notice a change.
 
 See the `nfc_scan` example app in this folder.
+
+### RF RSSI scanner (CC1101 cap)
+
+The receive-only `rf` API sweeps the CC1101 silicon windows: 300-348, 387-464, and 779-928 MHz. The Cap CC1101's nominal RF matching/antenna bands are 315, 433, and 868/915 MHz; it selects the matching RF switch path while sweeping. Antenna response can be reduced away from those nominal bands. It samples RSSI only: it does not decode protocols or transmit.
+
+```lua
+rf.available()                            -- true if the CC1101 cap was detected at boot
+rf.start("315" [, step_hz [, dwell_ms [, start_hz [, end_hz]]]])
+                                            -- true | nil, error; defaults: 200000 Hz, 8 ms, full band
+local sample, err = rf.poll()             -- sample table | nil while waiting | nil, error
+rf.stop()                                 -- stop receive and leave the radio in standby
+```
+
+`step_hz` must be 400..1000000 and `dwell_ms` 3..1000. Optional `start_hz` and `end_hz` narrow the scan, and must both fit inside the selected band. The band argument is `"315"`, `"433"`, or `"868/915"`. The frequency synthesizer advances in roughly 397 Hz increments, so 400 Hz is the smallest non-repeating step; the receiver filter bottoms out at 58 kHz, so finer steps oversample rather than provide equivalent signal separation. The receiver bandwidth is automatically narrowed as the step size decreases. `rf.poll()` returns one sample when its dwell has elapsed:
+
+```lua
+sample = {
+    frequency_hz = 315000000,
+    rssi_dbm = -92.0,
+    index = 1,     -- position in this sweep
+    count = 241,   -- samples in this sweep for the requested step
+}
+```
+
+Call `rf.poll()` from `update()` to keep the app responsive. The first `rf.start()` initializes the radio and can take about 150 ms; sampling is nonblocking after that. Starting a new sweep replaces the current one. The firmware stops RF reception automatically when the app closes. RSSI is an uncalibrated channel-power indication, not a spectrum-analyzer measurement; actual antenna response depends on the selected cap RF path.
+
+The `RFScan` example app keeps a separate trace for each band while it remains open. Switching bands restores that band's last trace; each new sweep replaces points only as they are sampled. It targets at most two samples per graph column, avoiding long sweeps with samples the display cannot show distinctly. Use W/S to zoom in/out and A/D to pan; changing the frequency window clears only that band's trace because its frequency axis changed.
 
 ### GPIO
 
