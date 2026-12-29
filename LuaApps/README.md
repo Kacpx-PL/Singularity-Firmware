@@ -108,6 +108,13 @@ storage.exists("/path/to/file")
 storage.writeBytes("/path/file.bin", data [, append]) -- binary-safe write (NUL bytes ok), true = append
 storage.readBytes("/path/file.bin", offset, length)  -- binary-safe read, 1..8192 bytes, string or nil
 storage.size("/path/file.bin")                        -- size in bytes, nil if missing
+storage.append("/path/to/file.txt", "more text")       -- append text
+storage.delete("/path/to/file")                        -- delete a file or recursively delete a folder
+storage.list("/singularity/apps")                      -- names in a directory
+storage.isDir("/singularity/apps/Weather")             -- true for a directory
+storage.mkdir("/singularity/apps/NewFolder")           -- create a directory and parents
+storage.copy("/singularity/apps/A", "/singularity/apps/B") -- recursively copy a file or folder
+storage.move("/singularity/apps/A", "/singularity/apps/B") -- rename or move a file/folder
 ```
 
 Every app has its own folder, and `sys.appDir()` tells you where it is. Where an app lives depends on how the user organised their SD card (apps can sit inside folders), so never hardcode the path; build it from `sys.appDir()`. Writing to a path whose folders don't exist yet creates them.

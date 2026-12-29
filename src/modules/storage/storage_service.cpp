@@ -1,6 +1,7 @@
 #include "storage_service.h"
 #include <SD.h>
 #include <SPI.h>
+#include <cstring>
 #include "../spi_bus/spi_bus.h"
 
 bool storage_init() {
@@ -124,6 +125,166 @@ bool storage_write(const char* path, const char* data) {
     return true;
 }
 
+bool storage_append(const char* path, const char* data) {
+    if (!path || !data) return false;
+    return storage_write_bytes(path, (const uint8_t*)data, strlen(data), true);
+}
+
+static bool storage_delete_recursive(const char* path) {
+    if (!path || !*path || strcmp(path, "/") == 0) return false;
+
+    File entry = SD.open(path);
+    if (!entry) return false;
+
+    if (entry.isDirectory()) {
+        for (File child = entry.openNextFile(); child; child = entry.openNextFile()) {
+            std::string childPath = child.name();
+            bool isDirectory = child.isDirectory();
+            child.close();
+
+            if (childPath.empty()) {
+                entry.close();
+                return false;
+            }
+            if (childPath.find('/') == std::string::npos) {
+                std::string dirPath(path);
+                while (dirPath.size() > 1 && dirPath.back() == '/') dirPath.pop_back();
+                childPath = dirPath + "/" + childPath;
+            }
+
+            if (!storage_delete_recursive(childPath.c_str())) {
+                entry.close();
+                return false;
+            }
+        }
+    }
+
+    entry.close();
+    return SD.remove(path);
+}
+
+bool storage_delete(const char* path) {
+    if (!path || !*path) return false;
+    SpiBusGuard bus;
+    if (!SD.exists(path)) return false;
+    return storage_delete_recursive(path);
+}
+
+bool storage_remove(const char* path) {
+    return storage_delete(path);
+}
+
+bool storage_is_dir(const char* path) {
+    SpiBusGuard bus;
+    if (!path || !*path || !SD.exists(path)) return false;
+    File entry = SD.open(path);
+    if (!entry) return false;
+    bool is_directory = entry.isDirectory();
+    entry.close();
+    return is_directory;
+}
+
+bool storage_mkdir(const char* path) {
+    if (!path || !*path) return false;
+    SpiBusGuard bus;
+    return storage_ensure_dir(path);
+}
+
+static bool storage_copy_recursive(const char* src, const char* dst) {
+    if (!src || !dst || strcmp(src, "/") == 0 || SD.exists(dst)) return false;
+
+    File source = SD.open(src);
+    if (!source) return false;
+
+    if (!source.isDirectory()) {
+        File destination = SD.open(dst, FILE_WRITE);
+        if (!destination) {
+            source.close();
+            return false;
+        }
+
+        uint8_t buffer[512];
+        bool ok = true;
+        while (ok) {
+            size_t count = source.read(buffer, sizeof(buffer));
+            if (count == 0) break;
+            if (destination.write(buffer, count) != count) ok = false;
+        }
+        destination.close();
+        source.close();
+        return ok;
+    }
+
+    source.close();
+    if (!SD.mkdir(dst)) return false;
+
+    source = SD.open(src);
+    if (!source) return false;
+    for (File child = source.openNextFile(); child; child = source.openNextFile()) {
+        std::string childName = child.name();
+        child.close();
+        if (childName.empty()) {
+            source.close();
+            return false;
+        }
+        if (childName.find('/') == std::string::npos) {
+            std::string srcBase(src);
+            while (srcBase.size() > 1 && srcBase.back() == '/') srcBase.pop_back();
+            childName = srcBase + "/" + childName;
+        }
+
+        std::string dstBase(dst);
+        while (dstBase.size() > 1 && dstBase.back() == '/') dstBase.pop_back();
+        size_t slash = childName.find_last_of('/');
+        std::string dstChild = dstBase + "/" + (slash == std::string::npos ? childName : childName.substr(slash + 1));
+        if (!storage_copy_recursive(childName.c_str(), dstChild.c_str())) {
+            source.close();
+            return false;
+        }
+    }
+    source.close();
+    return true;
+}
+
+bool storage_copy(const char* src, const char* dst) {
+    if (!src || !dst || !*src || !*dst || strcmp(src, "/") == 0) return false;
+    SpiBusGuard bus;
+    if (!SD.exists(src) || SD.exists(dst)) return false;
+
+    std::string dstStr(dst);
+    while (dstStr.size() > 1 && dstStr.back() == '/') dstStr.pop_back();
+    std::string srcStr(src);
+    while (srcStr.size() > 1 && srcStr.back() == '/') srcStr.pop_back();
+    if (dstStr == srcStr || dstStr.find(srcStr + "/") == 0) return false;
+    size_t slash = dstStr.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+        std::string parent = dstStr.substr(0, slash);
+        if (!storage_ensure_dir(parent.c_str())) return false;
+    }
+    return storage_copy_recursive(src, dstStr.c_str());
+}
+
+bool storage_move(const char* src, const char* dst) {
+    if (!src || !dst || !*src || !*dst || strcmp(src, "/") == 0) return false;
+    SpiBusGuard bus;
+    if (!SD.exists(src) || SD.exists(dst)) return false;
+
+    std::string dstStr(dst);
+    while (dstStr.size() > 1 && dstStr.back() == '/') dstStr.pop_back();
+    std::string srcStr(src);
+    while (srcStr.size() > 1 && srcStr.back() == '/') srcStr.pop_back();
+    if (dstStr == srcStr || dstStr.find(srcStr + "/") == 0) return false;
+    size_t slash = dstStr.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+        std::string parent = dstStr.substr(0, slash);
+        if (!storage_ensure_dir(parent.c_str())) return false;
+    }
+
+    if (SD.rename(src, dstStr.c_str())) return true;
+    if (!storage_copy_recursive(src, dstStr.c_str())) return false;
+    return storage_delete_recursive(src);
+}
+
 std::vector<std::string> storage_list_files(const char* dir, const char* extension) {
     SpiBusGuard bus;
     std::vector<std::string> results;
@@ -188,6 +349,14 @@ std::vector<DirEntry> storage_list_dir_entries(const char* dir) {
     }
         root.close();
 
+    return results;
+}
+
+std::vector<std::string> storage_list(const char* dir) {
+    std::vector<std::string> results;
+    for (const DirEntry& entry : storage_list_dir_entries(dir)) {
+        results.push_back(entry.name);
+    }
     return results;
 }
 

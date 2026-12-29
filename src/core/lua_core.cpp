@@ -372,9 +372,61 @@ static int l_storage_write(lua_State* L) {
     return 1;
 }
 
+static int l_storage_append(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    const char* data = luaL_checkstring(L, 2);
+    lua_pushboolean(L, storage_append(path, data));
+    return 1;
+}
+
+static int l_storage_delete(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    lua_pushboolean(L, storage_delete(path));
+    return 1;
+}
+
+static int l_storage_list(lua_State* L) {
+    const char* dir = luaL_optstring(L, 1, "/");
+    std::vector<std::string> entries = storage_list(dir);
+
+    lua_newtable(L);
+    int i = 1;
+    for (const std::string& entry : entries) {
+        lua_pushstring(L, entry.c_str());
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
 static int l_storage_exists(lua_State* L) {
     const char* path = luaL_checkstring(L, 1);
     lua_pushboolean(L, storage_exists(path));
+    return 1;
+}
+
+static int l_storage_is_dir(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    lua_pushboolean(L, storage_is_dir(path));
+    return 1;
+}
+
+static int l_storage_mkdir(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    lua_pushboolean(L, storage_mkdir(path));
+    return 1;
+}
+
+static int l_storage_copy(lua_State* L) {
+    const char* src = luaL_checkstring(L, 1);
+    const char* dst = luaL_checkstring(L, 2);
+    lua_pushboolean(L, storage_copy(src, dst));
+    return 1;
+}
+
+static int l_storage_move(lua_State* L) {
+    const char* src = luaL_checkstring(L, 1);
+    const char* dst = luaL_checkstring(L, 2);
+    lua_pushboolean(L, storage_move(src, dst));
     return 1;
 }
 
@@ -425,7 +477,15 @@ static int l_storage_size(lua_State* L) {
 static const luaL_Reg storage_lib[] = {
     {"read", l_storage_read},
     {"write", l_storage_write},
+    {"append", l_storage_append},
+    {"delete", l_storage_delete},
+    {"remove", l_storage_delete},
+    {"list", l_storage_list},
     {"exists", l_storage_exists},
+    {"isDir", l_storage_is_dir},
+    {"mkdir", l_storage_mkdir},
+    {"copy", l_storage_copy},
+    {"move", l_storage_move},
     {"writeBytes", l_storage_write_bytes},
     {"readBytes", l_storage_read_bytes},
     {"size", l_storage_size},
