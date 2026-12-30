@@ -20,6 +20,8 @@ local MIN_SCAN_SPAN_HZ = 150000
 
 local selected = 1
 local scanning = false
+local pulse_mode = false
+local pulse_history = {}
 local traces = { {}, {}, {} }
 local last_samples = {}
 local windows = {}
@@ -68,7 +70,8 @@ local function clamp_center(index)
 end
 
 local function draw_scan_status()
-    gfx.drawText(scanning and "SCANNING" or "STOPPED", 180, 22, 1, scanning and GREEN or GREY)
+    local active = pulse_mode and "PULSE" or (scanning and "SCANNING" or "STOPPED")
+    gfx.drawText(active, 180, 22, 1, (pulse_mode or scanning) and GREEN or GREY)
 end
 
 local function sample_y(rssi)
@@ -122,9 +125,27 @@ local function update_plot_column(trace, column)
 end
 
 local function draw_screen()
+    gfx.clearScreen()
+    if pulse_mode then
+        gfx.drawText("RF Pulse Capture", 4, 22, 1, GREEN)
+        draw_scan_status()
+        local window = windows[selected]
+        gfx.drawText(string.format("%s %.3f MHz", bands[selected].key,
+                     window.center_hz / 1000000), 4, 37, 1, WHITE)
+        gfx.drawText("Recent edges (us)", 4, 52, 1, GREY)
+        for index = 1, math.min(#pulse_history, 6) do
+            local pulse = pulse_history[index]
+            gfx.drawText(string.format("%4d  %s",
+                         pulse.duration_us, pulse.level and "HIGH" or "LOW"),
+                         4, 67 + (index - 1) * 10, 1, WHITE)
+        end
+        gfx.drawText("A/D: frequency", 4, 115, 1, GREY)
+        gfx.drawText("C: scan mode   B: band", 4, 127, 1, GREY)
+        return
+    end
+
     local band = bands[selected]
     local start_hz, end_hz = scan_bounds(selected)
-    gfx.clearScreen()
     gfx.drawText("RF RSSI Scan", 4, 22, 1, GREEN)
     draw_scan_status()
     gfx.drawText(string.format("%s %.3f-%.3f MHz", band.key,
@@ -162,6 +183,22 @@ local function start_scan()
     draw_screen()
 end
 
+local function start_pulse()
+    local window = windows[selected]
+    local ok, err = rf.startPulse(bands[selected].key,
+                                  math.floor(window.center_hz), 58000)
+    if not ok then
+        pulse_mode = false
+        gfx.clearScreen()
+        gfx.drawText("RF pulse error", 4, 25, 1, RED)
+        gfx.drawText(err or "Could not start pulse receive", 4, 43, 1, WHITE)
+        gfx.drawText("Press C to retry", 4, 65, 1, GREY)
+        return
+    end
+    pulse_history = {}
+    draw_screen()
+end
+
 local function adjust_window(action)
     local band = bands[selected]
     local window = windows[selected]
@@ -191,6 +228,16 @@ local function adjust_window(action)
     end
 end
 
+local function adjust_pulse_frequency(direction)
+    local band = bands[selected]
+    local window = windows[selected]
+    window.center_hz = math.max(band.low * 1000000,
+                                math.min(band.high * 1000000,
+                                         window.center_hz + direction * 100000))
+    pulse_history = {}
+    start_pulse()
+end
+
 if not rf.available() then
     gfx.clearScreen()
     gfx.drawText("No CC1101 cap detected", 4, 28, 1, RED)
@@ -202,6 +249,9 @@ draw_screen()
 
 function on_key(key)
     if key == 32 then
+        if pulse_mode then
+            return
+        end
         if scanning then
             rf.stop()
             scanning = false
@@ -209,25 +259,78 @@ function on_key(key)
         else
             start_scan()
         end
+    elseif key == 99 or key == 67 then
+        if pulse_mode then
+            rf.stop()
+            pulse_mode = false
+            draw_screen()
+        else
+            if scanning then
+                rf.stop()
+                scanning = false
+            end
+            pulse_mode = true
+            start_pulse()
+        end
     elseif key == 98 or key == 66 then
         if scanning then
             rf.stop()
             scanning = false
         end
+        if pulse_mode then
+            rf.stop()
+            pulse_mode = false
+        end
         selected = selected % #bands + 1
         draw_screen()
     elseif key == 119 or key == 87 then
+        if pulse_mode then
+            adjust_pulse_frequency(5)
+            return
+        end
         adjust_window("in")
     elseif key == 115 or key == 83 then
+        if pulse_mode then
+            adjust_pulse_frequency(-5)
+            return
+        end
         adjust_window("out")
     elseif key == 97 or key == 65 then
+        if pulse_mode then
+            adjust_pulse_frequency(-1)
+            return
+        end
         adjust_window(-1)
     elseif key == 100 or key == 68 then
+        if pulse_mode then
+            adjust_pulse_frequency(1)
+            return
+        end
         adjust_window(1)
     end
 end
 
 function update()
+    if pulse_mode then
+        local pulse, err = rf.pollPulse()
+        if err then
+            rf.stop()
+            pulse_mode = false
+            gfx.clearScreen()
+            gfx.drawText("RF pulse error", 4, 25, 1, RED)
+            gfx.drawText(err, 4, 43, 1, WHITE)
+            return
+        end
+        if pulse then
+            table.insert(pulse_history, 1, pulse)
+            while #pulse_history > 12 do
+                table.remove(pulse_history)
+            end
+            draw_screen()
+        end
+        return
+    end
+
     if not scanning then return end
 
     local sample, err = rf.poll()

@@ -28,6 +28,12 @@ constexpr uint32_t MIN_RX_BANDWIDTH_HZ = 58000UL;
 constexpr uint32_t MAX_RX_BANDWIDTH_HZ = 812000UL;
 constexpr uint16_t MIN_DWELL_MS = 3;
 constexpr uint16_t MAX_DWELL_MS = 1000;
+constexpr uint32_t PULSE_BUFFER_SIZE = 128;
+
+struct PulseBufferEntry {
+    uint32_t duration_us;
+    bool level;
+};
 
 Module* g_module = nullptr;
 CC1101* g_radio = nullptr;
@@ -41,6 +47,33 @@ uint16_t g_dwell_ms = DEFAULT_DWELL_MS;
 uint32_t g_sample_index = 0;
 uint32_t g_sample_count = 0;
 uint32_t g_sample_due_ms = 0;
+bool g_pulsing = false;
+uint32_t g_pulse_frequency_hz = 0;
+PulseBufferEntry g_pulse_buffer[PULSE_BUFFER_SIZE];
+volatile uint32_t g_pulse_head = 0;
+volatile uint32_t g_pulse_tail = 0;
+volatile uint32_t g_pulse_last_edge_us = 0;
+volatile bool g_pulse_last_level = false;
+
+void IRAM_ATTR gdo0_pulse_isr() {
+    const uint32_t now_us = micros();
+    const bool level = digitalRead(SG_PIN_CC_GDO0);
+    if (g_pulse_last_edge_us != 0) {
+        const uint32_t duration_us = now_us - g_pulse_last_edge_us;
+        if (duration_us >= 1 && duration_us <= 10000000) {
+            const uint32_t next_tail = (g_pulse_tail + 1) % PULSE_BUFFER_SIZE;
+            if (next_tail != g_pulse_head) {
+                g_pulse_buffer[g_pulse_tail] = {
+                    duration_us,
+                    g_pulse_last_level,
+                };
+                g_pulse_tail = next_tail;
+            }
+        }
+    }
+    g_pulse_last_edge_us = now_us;
+    g_pulse_last_level = level;
+}
 
 void set_error(const char** err, const char* message) {
     if (err) {
@@ -176,6 +209,8 @@ bool tune_for_scan(uint32_t frequency_hz, RfBand band, const char** err) {
 
 void stop_locked() {
     g_scanning = false;
+    g_pulsing = false;
+    detachInterrupt(digitalPinToInterrupt(SG_PIN_CC_GDO0));
     if (!g_initialized) {
         return;
     }
@@ -269,6 +304,74 @@ bool rf_service_start(RfBand band, uint32_t step_hz, uint16_t dwell_ms,
     return true;
 }
 
+bool rf_service_start_pulse(RfBand band, uint32_t frequency_hz,
+                            uint32_t bandwidth_hz, const char** err) {
+    if (err) {
+        *err = nullptr;
+    }
+    if (!rf_service_available()) {
+        set_error(err, "no CC1101 cap detected");
+        return false;
+    }
+    BandRange band_range;
+    if (!get_band_range(band, band_range)) {
+        set_error(err, "unsupported RF band");
+        return false;
+    }
+    if (frequency_hz < band_range.start_hz || frequency_hz > band_range.end_hz) {
+        set_error(err, "pulse frequency must stay within the selected RF band");
+        return false;
+    }
+    if (bandwidth_hz < MIN_RX_BANDWIDTH_HZ || bandwidth_hz > MAX_RX_BANDWIDTH_HZ) {
+        set_error(err, "pulse bandwidth must be 58000..812000 Hz");
+        return false;
+    }
+    if (!ensure_radio(err)) {
+        return false;
+    }
+
+    g_scanning = false;
+    g_pulsing = false;
+    detachInterrupt(digitalPinToInterrupt(SG_PIN_CC_GDO0));
+    SpiBusGuard bus;
+    const int16_t standby_state = g_radio->standby();
+    if (standby_state != RADIOLIB_ERR_NONE) {
+        set_error(err, "CC1101 failed to enter standby before pulse receive");
+        return false;
+    }
+    if (!set_rf_path(band, err)) {
+        stop_locked();
+        return false;
+    }
+    if (g_radio->setRxBandwidth(bandwidth_hz) != RADIOLIB_ERR_NONE) {
+        set_error(err, "CC1101 rejected pulse receiver bandwidth");
+        stop_locked();
+        return false;
+    }
+    if (g_radio->setFrequency(frequency_hz) != RADIOLIB_ERR_NONE) {
+        set_error(err, "CC1101 rejected pulse frequency");
+        stop_locked();
+        return false;
+    }
+    if (g_radio->receiveDirectAsync() != RADIOLIB_ERR_NONE) {
+        set_error(err, "CC1101 failed to enter pulse receive mode");
+        stop_locked();
+        return false;
+    }
+
+    g_band = band;
+    g_pulse_frequency_hz = frequency_hz;
+    g_pulse_head = 0;
+    g_pulse_tail = 0;
+    g_pulse_last_edge_us = 0;
+    g_pulse_last_level = digitalRead(SG_PIN_CC_GDO0);
+    pinMode(SG_PIN_CC_GDO0, INPUT);
+    attachInterrupt(digitalPinToInterrupt(SG_PIN_CC_GDO0),
+                    gdo0_pulse_isr, CHANGE);
+    g_pulsing = true;
+    return true;
+}
+
 bool rf_service_poll(RfSample& out, const char** err) {
     if (err) {
         *err = nullptr;
@@ -305,6 +408,30 @@ bool rf_service_poll(RfSample& out, const char** err) {
     }
     g_frequency_hz = next_frequency;
     g_sample_due_ms = millis() + g_dwell_ms;
+    return true;
+}
+
+bool rf_service_poll_pulse(RfPulse& out, const char** err) {
+    if (err) {
+        *err = nullptr;
+    }
+    if (!g_pulsing) {
+        set_error(err, "RF pulse receive is not active");
+        return false;
+    }
+    if (g_pulse_head == g_pulse_tail) {
+        return false;
+    }
+
+    const PulseBufferEntry pulse = g_pulse_buffer[g_pulse_head];
+    g_pulse_head = (g_pulse_head + 1) % PULSE_BUFFER_SIZE;
+    out.frequency_hz = g_pulse_frequency_hz;
+    {
+        SpiBusGuard bus;
+        out.rssi_dbm = g_radio->getRSSI();
+    }
+    out.duration_us = pulse.duration_us;
+    out.level = pulse.level;
     return true;
 }
 

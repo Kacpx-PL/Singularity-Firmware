@@ -1409,11 +1409,72 @@ static int l_rf_stop(lua_State* L) {
     return 0;
 }
 
+// rf.startPulse("315"|"433"|"868/915", frequency_hz [, bandwidth_hz]) -> true | nil, error
+static int l_rf_start_pulse(lua_State* L) {
+    const char* band_name = luaL_checkstring(L, 1);
+    RfBand band;
+    if (strcmp(band_name, "315") == 0) {
+        band = RF_BAND_315;
+    } else if (strcmp(band_name, "433") == 0) {
+        band = RF_BAND_433;
+    } else if (strcmp(band_name, "868/915") == 0) {
+        band = RF_BAND_868_915;
+    } else {
+        return luaL_argerror(L, 1, "band must be \"315\", \"433\", or \"868/915\"");
+    }
+
+    const lua_Integer frequency_hz = luaL_checkinteger(L, 2);
+    if (frequency_hz < 0 || (uint64_t)frequency_hz > UINT32_MAX) {
+        return luaL_argerror(L, 2, "frequency_hz is out of range");
+    }
+    const lua_Integer bandwidth_hz = luaL_optinteger(L, 3, 812000);
+    if (bandwidth_hz < 0 || (uint64_t)bandwidth_hz > UINT32_MAX) {
+        return luaL_argerror(L, 3, "bandwidth_hz is out of range");
+    }
+
+    const char* err = nullptr;
+    if (!rf_service_start_pulse(band, (uint32_t)frequency_hz,
+                                (uint32_t)bandwidth_hz, &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "RF pulse receive failed to start");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// rf.pollPulse() -> { frequency_hz, rssi_dbm, duration_us, level } | nil | nil, error
+static int l_rf_poll_pulse(lua_State* L) {
+    RfPulse pulse = {};
+    const char* err = nullptr;
+    if (!rf_service_poll_pulse(pulse, &err)) {
+        lua_pushnil(L);
+        if (err) {
+            lua_pushstring(L, err);
+            return 2;
+        }
+        return 1;
+    }
+
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, pulse.frequency_hz);
+    lua_setfield(L, -2, "frequency_hz");
+    lua_pushnumber(L, pulse.rssi_dbm);
+    lua_setfield(L, -2, "rssi_dbm");
+    lua_pushinteger(L, pulse.duration_us);
+    lua_setfield(L, -2, "duration_us");
+    lua_pushboolean(L, pulse.level);
+    lua_setfield(L, -2, "level");
+    return 1;
+}
+
 static const luaL_Reg rf_lib[] = {
     {"available", l_rf_available},
     {"start", l_rf_start},
     {"poll", l_rf_poll},
     {"stop", l_rf_stop},
+    {"startPulse", l_rf_start_pulse},
+    {"pollPulse", l_rf_poll_pulse},
     {NULL, NULL}
 };
 

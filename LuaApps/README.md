@@ -336,6 +336,17 @@ local sample, err = rf.poll()             -- sample table | nil while waiting | 
 rf.stop()                                 -- stop receive and leave the radio in standby
 ```
 
+Fixed-frequency pulse receive is also available for raw edge timing:
+
+```lua
+rf.startPulse("433", 433920000 [, bandwidth_hz])
+                                            -- true | nil, error; default bandwidth: 812000 Hz
+local pulse, err = rf.pollPulse()           -- pulse table | nil while waiting | nil, error
+rf.stop()                                   -- stop pulse receive and leave the radio in standby
+```
+
+`pulse.duration_us` is the measured time of the previous GDO0 level in microseconds. `pulse.level` is `true` for high and `false` for low. Pulse receive is edge timing only: it does not decode OOK/FSK packets or protocols. It keeps a bounded ring of recent edges and reports one at a time from `rf.pollPulse()`. The frequency and bandwidth must fit the selected band and supported 58-812 kHz receiver bandwidth range.
+
 `step_hz` must be 400..1000000 and `dwell_ms` 3..1000. Optional `start_hz` and `end_hz` narrow the scan, and must both fit inside the selected band. The band argument is `"315"`, `"433"`, or `"868/915"`. The frequency synthesizer advances in roughly 397 Hz increments, so 400 Hz is the smallest non-repeating step; the receiver filter bottoms out at 58 kHz, so finer steps oversample rather than provide equivalent signal separation. The receiver bandwidth is automatically narrowed as the step size decreases. `rf.poll()` returns one sample when its dwell has elapsed:
 
 ```lua
@@ -350,6 +361,8 @@ sample = {
 Call `rf.poll()` from `update()` to keep the app responsive. The first `rf.start()` initializes the radio and can take about 150 ms; sampling is nonblocking after that. Starting a new sweep replaces the current one. The firmware stops RF reception automatically when the app closes. RSSI is an uncalibrated channel-power indication, not a spectrum-analyzer measurement; actual antenna response depends on the selected cap RF path.
 
 The `RFScan` example app keeps a separate trace for each band while it remains open. Switching bands restores that band's last trace; each new sweep replaces points only as they are sampled. It targets at most two samples per graph column, avoiding long sweeps with samples the display cannot show distinctly. Use W/S to zoom in/out and A/D to pan; changing the frequency window clears only that band's trace because its frequency axis changed.
+
+Press C in `RFScan` to enter fixed-frequency pulse capture at the selected band's center frequency. A/D shifts the capture frequency by 100 kHz, while W/S shifts it by 500 kHz. Press C again to return to RSSI scanning. B switches bands in either mode.
 
 ### GPIO
 
