@@ -1,0 +1,6 @@
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": ["types"],
+  "diagnostics.globals": ["on_key", "update"],
+  "diagnostics.disable": ["param-type-mismatch"]
+}
