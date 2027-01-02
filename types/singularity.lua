@@ -539,3 +539,8 @@ function nfc.emulateStop() end
 ---@param path string
 ---@return any ...
 function storage.remove(path) end
+
+---TODO: check the generated types
+---@param g_lua_framebuffer_enabled boolean
+---@return any ...
+function gfx.setFramebuffer(g_lua_framebuffer_enabled) end

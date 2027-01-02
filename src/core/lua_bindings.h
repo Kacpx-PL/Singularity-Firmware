@@ -18,5 +18,8 @@ void register_nfc_bindings(lua_State* L);
 void register_rf_bindings(lua_State* L);
 void register_usb_bindings(lua_State* L); // in lua_bindings_usb.cpp
 void registergfx_bindings(lua_State* L);
+void lua_gfx_frame_begin();
+void lua_gfx_frame_end();
+void lua_gfx_frame_reset();
 
 void register_storage_bindings(lua_State* L); // in lua_core.cpp

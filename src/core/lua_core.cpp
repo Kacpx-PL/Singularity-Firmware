@@ -252,6 +252,7 @@ void lua_core_init() {
 
 void lua_core_reset_app() {
     g_app_faulted = false;
+    lua_gfx_frame_reset();
     uint32_t before = ESP.getFreeHeap();
     wifi_scan_cancel();
     ble_scan_cancel();
@@ -322,7 +323,9 @@ void lua_core_call_update() {
     lua_getglobal(L, "update");
     if (lua_isfunction(L, -1)) {
         wd_begin();
+        lua_gfx_frame_begin();
         int st = lua_pcall(L, 0, 0, 0);
+        lua_gfx_frame_end();
         finish_call(st, true);
     } else {
         lua_pop(L, 1); // clean up the non-function value pushed by lua_getglobal
@@ -335,7 +338,9 @@ void lua_core_call_on_key(char key) {
     if (lua_isfunction(L, -1)) {
         lua_pushinteger(L, key);
         wd_begin();
+        lua_gfx_frame_begin();
         int st = lua_pcall(L, 1, 0, 0);
+        lua_gfx_frame_end();
         finish_call(st, false); // plain errors only log; OOM/watchdog still kill the app
     } else {
         lua_pop(L, 1);

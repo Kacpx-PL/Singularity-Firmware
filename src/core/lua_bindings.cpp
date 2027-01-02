@@ -35,6 +35,51 @@ extern "C" {
 
 //default draw color
 static uint16_t g_draw_color = 0xFFFF;
+static M5Canvas g_lua_framebuffer(&M5Cardputer.Display);
+static bool g_lua_framebuffer_enabled = false;
+static bool g_lua_framebuffer_created = false;
+
+template<typename F>
+static void lua_gfx_target(F&& fn) {
+    if (g_lua_framebuffer_enabled) {
+        fn(g_lua_framebuffer);
+    } else {
+        fn(M5Cardputer.Display);
+    }
+}
+
+static int l_gfx_set_framebuffer(lua_State* L) {
+    g_lua_framebuffer_enabled = lua_toboolean(L, 1);
+    if (g_lua_framebuffer_enabled) {
+        if (!g_lua_framebuffer_created) {
+            g_lua_framebuffer.setColorDepth(16);
+            g_lua_framebuffer.createSprite(M5Cardputer.Display.width(),
+                                           M5Cardputer.Display.height());
+            g_lua_framebuffer_created = true;
+        }
+        g_lua_framebuffer.fillSprite(BLACK);
+    }
+    lua_pushboolean(L, g_lua_framebuffer_enabled);
+    return 1;
+}
+
+void lua_gfx_frame_begin() {
+}
+
+void lua_gfx_frame_end() {
+    if (!g_lua_framebuffer_enabled || !g_lua_framebuffer_created) return;
+    g_lua_framebuffer.pushSprite(0, 0);
+    M5Cardputer.Display.waitDMA();
+}
+
+void lua_gfx_frame_reset() {
+    if (g_lua_framebuffer_created) {
+        M5Cardputer.Display.waitDMA();
+        g_lua_framebuffer.deleteSprite();
+        g_lua_framebuffer_created = false;
+    }
+    g_lua_framebuffer_enabled = false;
+}
 
 // Hardware bindings
 
@@ -742,7 +787,9 @@ static int l_text_input_get_value(lua_State* L) {
 }
 
 static int l_clear_screen(lua_State* L) {
-    M5Cardputer.Display.fillRect(0, 20, 240, 115, 0x0);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.fillRect(0, 20, 240, 115, 0x0);
+    });
     return 0;
 }
 
@@ -753,9 +800,11 @@ static int l_draw_text(lua_State* L) {
     int size = luaL_optinteger(L, 4, 2);
     if(size < 1){size = 1;}
     uint16_t color = luaL_optinteger(L, 5, 0xFFFF);
-    M5Cardputer.Display.setTextColor(color, BLACK);
-    M5Cardputer.Display.setTextSize(size);
-    M5Cardputer.Display.drawString(text, x, y);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.setTextColor(color, BLACK);
+        gfx.setTextSize(size);
+        gfx.drawString(text, x, y);
+    });
     return 0;
 }
 
@@ -769,7 +818,9 @@ static int l_draw_rect_full(lua_State* L) {
     int y = luaL_checkinteger(L, 2);
     int w = luaL_checkinteger(L, 3);
     int h = luaL_checkinteger(L, 4);
-    M5Cardputer.Display.fillRect(x, y, w, h,  g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.fillRect(x, y, w, h, g_draw_color);
+    });
     return 0;
 }
 
@@ -778,7 +829,9 @@ static int l_draw_rect(lua_State* L) {
     int y = luaL_checkinteger(L, 2);
     int w = luaL_checkinteger(L, 3);
     int h = luaL_checkinteger(L, 4);
-    M5Cardputer.Display.drawRect(x, y, w, h, g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.drawRect(x, y, w, h, g_draw_color);
+    });
     return 0;
 }
 
@@ -787,7 +840,9 @@ static int l_draw_line(lua_State* L) {
     int y0 = luaL_checkinteger(L, 2);
     int x1 = luaL_checkinteger(L, 3);
     int y1 = luaL_checkinteger(L, 4);
-    M5Cardputer.Display.drawLine(x0, y0, x1, y1,  g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.drawLine(x0, y0, x1, y1, g_draw_color);
+    });
     return 0;
 }
 
@@ -798,7 +853,9 @@ static int l_draw_triangle(lua_State* L) {
     int y1 = luaL_checkinteger(L, 4);
     int x2 = luaL_checkinteger(L, 5);
     int y2 = luaL_checkinteger(L, 6);
-    M5Cardputer.Display.drawTriangle(x0,y0,x1,y1,x2,y2,  g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.drawTriangle(x0, y0, x1, y1, x2, y2, g_draw_color);
+    });
     return 0;
 }
 
@@ -809,7 +866,9 @@ static int l_draw_triangle_full(lua_State* L) {
     int y1 = luaL_checkinteger(L, 4);
     int x2 = luaL_checkinteger(L, 5);
     int y2 = luaL_checkinteger(L, 6);
-    M5Cardputer.Display.fillTriangle(x0,y0,x1,y1,x2,y2,  g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.fillTriangle(x0, y0, x1, y1, x2, y2, g_draw_color);
+    });
     return 0;
 }
 
@@ -817,7 +876,9 @@ static int l_draw_circle(lua_State* L) {
     int x = luaL_checkinteger(L, 1);
     int y = luaL_checkinteger(L, 2);
     int r = luaL_checkinteger(L, 3);
-    M5Cardputer.Display.drawCircle(x,y,r, g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.drawCircle(x, y, r, g_draw_color);
+    });
     return 0;
 }
 
@@ -825,7 +886,9 @@ static int l_draw_circle_full(lua_State* L) {
     int x = luaL_checkinteger(L, 1);
     int y = luaL_checkinteger(L, 2);
     int r = luaL_checkinteger(L, 3);
-    M5Cardputer.Display.fillCircle(x,y,r, g_draw_color);
+    lua_gfx_target([&](lgfx::LGFXBase& gfx) {
+        gfx.fillCircle(x, y, r, g_draw_color);
+    });
     return 0;
 }
 
@@ -1636,6 +1699,7 @@ static const luaL_Reg i2c_lib[] = {
 };
 
 static const luaL_Reg gfx_lib[] = {
+    {"setFramebuffer", l_gfx_set_framebuffer},
     {"listClr", l_list_clear},
     {"listAddItem", l_list_add_item},
     {"listDraw", l_list_draw},

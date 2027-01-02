@@ -69,7 +69,7 @@ def generate(root):
 
 
 try:
-    Import("env")  # provided by PlatformIO
-    generate(Path(env["PROJECT_DIR"]))
+    Import("env")  # provided by PlatformIO # type: ignore
+    generate(Path(env["PROJECT_DIR"])) # type: ignore
 except NameError:
     generate(Path(__file__).resolve().parent.parent)

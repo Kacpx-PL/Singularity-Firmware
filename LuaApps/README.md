@@ -30,6 +30,7 @@ Any top-level code outside these functions runs once, immediately, when the app 
 ```lua
 gfx.drawText("Hello", 10, 40, 2, 0xFFFF)     -- text, x, y, size (default 2), color (optional, default white)
 gfx.clearScreen()                             -- clears the app's drawing area (leaves the status bar intact)
+gfx.setFramebuffer(true)                      -- optional off-screen frame: false returns to direct drawing
 gfx.setColor(0x07E0)                          -- set the draw color (RGB565 !!NOT HEX!!) used by shape functions below
 gfx.drawRect(x, y, w, h)
 gfx.drawRectF(x, y, w, h)                    -- full/filled rectangle
